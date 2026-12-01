@@ -2155,8 +2155,6 @@ export default function App() {
 
   const renderStockActionButtons = () => (
     <div ref={stockActionWrapperRef} className="relative">
-      {renderCloudConfirmPopover()}
-
       <div className="flex justify-end gap-0.5 sm:gap-1.5 lg:gap-2 shrink-0">
           <button 
               onClick={() => setIsAddingStock(true)}
@@ -2785,6 +2783,8 @@ export default function App() {
             popupBackdropEnabled={popupBackdropEnabled}
             actionButtons={renderStockActionButtons()}
             uploadButton={renderStockUploadButton()}
+            cloudPopover={renderCloudConfirmPopover()}
+            onOpenSettings={() => openSettings('general')}
             memoButton={renderStockMemoButton()}
             appVersion={APP_VERSION}
             onTogglePage={togglePage}

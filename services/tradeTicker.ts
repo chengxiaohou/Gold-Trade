@@ -143,9 +143,9 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
       // 价差口径与列表「交易」列完全一致（tradePriceGapPct：以交易价为基准，现价高于交易价为正）
       const signedGap = tradePriceGapPct(orderPrice, curPrice) ?? 0;
       const gap = Math.abs(signedGap);
+      // 与交易列「可能已成交」同判定：挂买现价≤挂单价、挂卖现价≥挂单价 → 已到价（决定价差是否着色）
+      const likelyFill = t.side === 'buy' ? signedGap <= 0 : signedGap >= 0;
       if (gap <= nearMatchPct) {
-        // 与交易列「可能已成交」同判定：挂买现价≤挂单价、挂卖现价≥挂单价 → 已到价
-        const likelyFill = t.side === 'buy' ? signedGap <= 0 : signedGap >= 0;
         const lot: TickerLot = {
           date: t.createdAt,
           statusLabel: pendingSideLabel(t),
@@ -164,6 +164,8 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
           statusLabel: pendingSideLabel(t),
           pct: null,
           amount: null,
+          gapPct: signedGap,
+          likelyFill,
           note: days <= 1 ? '当日过期' : `剩${days}天过期`,
         };
         (t.side === 'sell' ? expSell : expBuy).push({ lot, days });

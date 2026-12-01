@@ -304,6 +304,10 @@ interface StockDividendPageProps {
   popupBackdropEnabled?: boolean; // 移动端弹窗背景遮罩开关；设备本地设置，不上传云端
   actionButtons?: React.ReactNode;
   uploadButton?: React.ReactNode; // 云端上传按钮：固定渲染在按钮排最左，新增按钮一律排在它右侧
+  // 云端同步确认浮窗（position: fixed，按锚点自行定位）：挂在页面根节点，
+  // 保证按钮排收起时点击上传/下载也能弹出确认框（不能放进 actionButtons，收起后它不会被渲染）
+  cloudPopover?: React.ReactNode;
+  onOpenSettings?: () => void; // 打开设置弹窗（收起态只剩设置按钮时点它直接开弹窗）
   memoButton?: React.ReactNode; // 交易备忘录按钮：渲染在加号按钮左侧
   appVersion?: string;
   onTogglePage?: () => void;
@@ -2458,7 +2462,7 @@ const getRequestLogSnapshot = () => requestLogService.getSnapshot();
 // 因此改为纯色背景类，交给合成层处理，滚动更顺滑。
 const STALE_BOLL_CLS = 'bg-app-input hover:bg-app-input/70';
 
-export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, onStocksChange, isAdding, onCloseAdding, visibleColumns, dividendRateColumns, colorRanges, tagColors = {}, onTagColorsChange, maxWidth = 942, onMaxWidthChange, autoRefreshInterval = 60, bollRequestInterval = 1000, tickerUpThreshold = TICKER_DEFAULT_THRESHOLD, tickerDownThreshold = TICKER_DEFAULT_THRESHOLD, tickerMaxPerStock = TICKER_DEFAULT_MAX_PER_STOCK, pendingNearPct = PENDING_NEAR_MATCH_PCT, tickerMinProfit = TICKER_DEFAULT_MIN_PROFIT, divRateHoverEnabled = false, popupBackdropEnabled = false, actionButtons, uploadButton, memoButton, appVersion, onTogglePage, apiSource = 'tencent' as ApiSource, tagParams = DEFAULT_TAG_PARAMS, customTags = [], onResetStocks, resetSignal, dividendYearLeft = 2024, dividendYearRight = 2025, sortMode = 'default', onSortModeChange, memo, memoUpdatedAt, memoBaseline, memoOpen, onMemoClose, onMemoChange, onMemoUpload, buyOrderPlaceholder = '记录本次挂单的思路策略', sellOrderPlaceholder = '记录本次挂单的思路策略', showRequestStats = true, showAccountPage = false, onCloseAccountPage, ledgerMap, onLedgerMapChange, onExportFullBackup, onImportFullBackup, onBacktestPresetsDirty, stockTotalCapital = 0, onStockTotalCapitalChange }) => {
+export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, onStocksChange, isAdding, onCloseAdding, visibleColumns, dividendRateColumns, colorRanges, tagColors = {}, onTagColorsChange, maxWidth = 942, onMaxWidthChange, autoRefreshInterval = 60, bollRequestInterval = 1000, tickerUpThreshold = TICKER_DEFAULT_THRESHOLD, tickerDownThreshold = TICKER_DEFAULT_THRESHOLD, tickerMaxPerStock = TICKER_DEFAULT_MAX_PER_STOCK, pendingNearPct = PENDING_NEAR_MATCH_PCT, tickerMinProfit = TICKER_DEFAULT_MIN_PROFIT, divRateHoverEnabled = false, popupBackdropEnabled = false, actionButtons, uploadButton, cloudPopover, onOpenSettings, memoButton, appVersion, onTogglePage, apiSource = 'tencent' as ApiSource, tagParams = DEFAULT_TAG_PARAMS, customTags = [], onResetStocks, resetSignal, dividendYearLeft = 2024, dividendYearRight = 2025, sortMode = 'default', onSortModeChange, memo, memoUpdatedAt, memoBaseline, memoOpen, onMemoClose, onMemoChange, onMemoUpload, buyOrderPlaceholder = '记录本次挂单的思路策略', sellOrderPlaceholder = '记录本次挂单的思路策略', showRequestStats = true, showAccountPage = false, onCloseAccountPage, ledgerMap, onLedgerMapChange, onExportFullBackup, onImportFullBackup, onBacktestPresetsDirty, stockTotalCapital = 0, onStockTotalCapitalChange }) => {
   // 注入月份滚动条隐藏样式
   useEffect(() => {
     const id = 'profit-month-scroller-style';
@@ -3507,14 +3511,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     if (nameLongPressTimerRef.current !== null) {
       clearTimeout(nameLongPressTimerRef.current);
       nameLongPressTimerRef.current = null;
-    }
-  };
-
-  // 长按触发后，阻止随后的 click 冒泡到单元格，避免同时进入回测
-  const guardNameLongPressClick = (e: React.MouseEvent) => {
-    if (nameLongPressFiredRef.current) {
-      nameLongPressFiredRef.current = false;
-      e.stopPropagation();
     }
   };
 
@@ -6400,6 +6396,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       className="flex flex-col gap-3 w-full h-full min-h-0"
       style={{ paddingBottom: bottomBarH > 0 ? bottomBarH + 16 : 14 }}
     >
+      {/* 云端同步确认浮窗：挂在页面根节点，按钮排收起（actionButtons 不渲染）时也能弹出 */}
+      {cloudPopover}
       <div className="shrink-0 flex justify-center -mb-2.5 relative">
         {/* 隐藏的测量行：始终按完整四项渲染，用于计算每项真实宽度 */}
         <div
@@ -6473,13 +6471,13 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             className="ml-auto pb-1.5 shrink-0 flex justify-end items-center gap-0.5 sm:gap-1.5 lg:gap-2"
           >
             {headerActionsCollapsed ? (<>
-              {/* 收起态：保留「上传」与「设置」两个按钮，其余隐藏；向左滑动或点设置按钮重新展开整排 */}
+              {/* 收起态：只保留「上传」与「设置」；点设置直接打开设置弹窗，向左滑动重新展开整排 */}
               {uploadButton}
               <button
                 type="button"
-                onClick={() => setHeaderActionsCollapsed(false)}
+                onClick={() => onOpenSettings?.()}
                 className="flex items-center justify-center bg-app-card border border-app-border rounded-md transition-all w-7 h-7 shrink-0 text-app-subtext hover:text-app-text"
-                title="展开操作按钮（向左滑动或点击）"
+                title="设置（向左滑动展开其余按钮）"
               >
                 <Settings size={15} />
               </button>
@@ -6848,8 +6846,20 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     </div>
                   </td>
                   {(cols.includes('code') || cols.includes('name')) && <td 
-                    className={`px-1 py-1.5 align-middle sticky left-[36px] z-10 ${hasOpenPopup(stock.id) ? 'bg-app-hover' : 'bg-app-card'} group-hover:bg-app-hover cursor-pointer border-r border-app-border transition-colors hover:bg-app-input/50`}
-                    onClick={(e) => handleStockNameClick(e, stock)}
+                    className={`px-1 py-1.5 align-middle sticky left-[36px] z-10 ${hasOpenPopup(stock.id) ? 'bg-app-hover' : 'bg-app-card'} group-hover:bg-app-hover cursor-pointer select-none border-r border-app-border transition-colors hover:bg-app-input/50`}
+                    // 名称列要支持长按跳链接（无链接则进编辑态）：禁用长按选中文字/系统菜单，否则移动端会先触发文字选择把长按吃掉
+                    style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
+                    onContextMenu={(e) => e.preventDefault()}
+                    // 长按热区 = 整个单元格（名称、代码、空白处都算）
+                    onPointerDown={() => { if (editingId !== stock.id) startNameLongPress(stock); }}
+                    onPointerUp={stopNameLongPress}
+                    onPointerLeave={stopNameLongPress}
+                    onPointerCancel={stopNameLongPress}
+                    onClick={(e) => {
+                      // 长按已触发则吞掉这次 click，避免同时进入回测/打开弹窗
+                      if (nameLongPressFiredRef.current) { nameLongPressFiredRef.current = false; e.stopPropagation(); return; }
+                      handleStockNameClick(e, stock);
+                    }}
                   >
                     <div className="flex items-center justify-center gap-1 w-full">
                       {editingId === stock.id ? (
@@ -6886,11 +6896,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                       ) : nameSubMode === 'tags' ? (
                         <div className="relative flex flex-col items-center justify-center">
                           <span
-                            onPointerDown={() => startNameLongPress(stock)}
-                            onPointerUp={stopNameLongPress}
-                            onPointerLeave={stopNameLongPress}
-                            onPointerCancel={stopNameLongPress}
-                            onClick={guardNameLongPressClick}
                             className={`text-[11px] font-bold leading-none cursor-pointer ${stock.link ? 'hover:underline underline-offset-2' : ''} ${getDividendRateColor(getDividendRate(stock), ranges)}`}>{(() => {
                             const raw = showNickname ? (getNickname(stock.code, stock.nickname) || stock.name) : stock.name;
                             const n = raw.replace(/\s/g, '');
@@ -6913,11 +6918,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                       ) : (
                         <div className="relative flex items-center justify-center h-8 whitespace-nowrap">
                           <span
-                            onPointerDown={() => startNameLongPress(stock)}
-                            onPointerUp={stopNameLongPress}
-                            onPointerLeave={stopNameLongPress}
-                            onPointerCancel={stopNameLongPress}
-                            onClick={guardNameLongPressClick}
                             className={`text-[11px] font-bold leading-none cursor-pointer ${stock.link ? 'hover:underline underline-offset-2' : ''} ${getDividendRateColor(getDividendRate(stock), ranges)}`}>{(() => {
                             const raw = showNickname ? (getNickname(stock.code, stock.nickname) || stock.name) : stock.name;
                             const n = raw.replace(/\s/g, '');

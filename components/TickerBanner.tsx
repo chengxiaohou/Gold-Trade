@@ -87,7 +87,7 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
                 {/* 挂单价差：着色规则与列表「交易」列一致 —— 只有已到价（可能已成交）才橙，
                     未到价保持普通行文字灰；「即将成交 / 当日过期」等说明文字一律中性灰 */}
                 {lot.gapPct != null && (
-                  <span className={`font-mono ml-1 ${lot.likelyFill ? `text-orange-400 ${U}` : 'text-app-subtext'}`}>{formatPct(lot.gapPct)}</span>
+                  <span className={`font-mono ml-1 ${lot.likelyFill ? `text-orange-400 ${U}` : 'text-app-rowtext'}`}>{formatPct(lot.gapPct)}</span>
                 )}
                 {lot.note && <span className="text-app-subtext ml-1">{lot.note}</span>}
               </button>
