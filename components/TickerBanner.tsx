@@ -222,8 +222,8 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
       drag = { x: e.clientX, y: e.clientY, lastX: e.clientX, moved: 0, locked: false };
       pointerActiveRef.current = true;
       pauseAuto();
-      // 立即捕获指针：手指滑出热区后仍能持续收到 move 事件（与原生可滚动控件一致）
-      try { wrap.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      // 不在按下时捕获指针：捕获会把后续 click 重定向到本容器，导致单子的「点击打开交易弹窗」失效。
+      // 等真正横向拖动锁定时再捕获（见 onMove），那时已经不需要点击了。
     };
     const onMove = (e: PointerEvent) => {
       if (!drag) return;
@@ -240,6 +240,8 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
         if (Math.abs(dx) < 4) return;
         drag.locked = true;
         drag.lastX = e.clientX;
+        // 锁定为横向拖动后再捕获：手指滑出热区仍能持续收到 move 事件（与原生可滚动控件一致）
+        try { wrap.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
         return;
       }
       const step = e.clientX - drag.lastX;
@@ -250,7 +252,7 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
       normalize();
       applyTransform();
     };
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
       const d = drag;
       drag = null;
       pointerActiveRef.current = false;
@@ -258,6 +260,13 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
         // 拖动后抬手不应触发播报条的点击（打开交易弹窗）
         suppressClickRef.current = true;
         window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      }
+      // 鼠标抬起时若仍悬停在播报条内，保持暂停（等 mouseleave 再恢复），
+      // 否则「点一下」后鼠标没移开就立刻又滚起来
+      if (e.pointerType === 'mouse') {
+        const r = wrap.getBoundingClientRect();
+        const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        if (inside) return;
       }
       resumeAuto();
     };
