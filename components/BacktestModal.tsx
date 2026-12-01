@@ -663,8 +663,12 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     const compute = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        // 上方指标条等固定兄弟元素占用的高度需扣除，剩下的才是图表 + 统计条 + 表格的可用空间
-        const indicatorH = (wrap.previousElementSibling as HTMLElement | null)?.getBoundingClientRect().height ?? 0;
+        // 上方指标条等固定兄弟元素占用的高度需扣除（可能有多行：MA/BOLL 行 + KDJ/RSI/MACD 行），
+        // 剩下的才是图表 + 统计条 + 表格的可用空间
+        let indicatorH = 0;
+        for (let n = wrap.previousElementSibling as HTMLElement | null; n; n = n.previousElementSibling as HTMLElement | null) {
+          indicatorH += n.getBoundingClientRect().height;
+        }
         const availH = col.getBoundingClientRect().height - indicatorH;
         const statsH = statsBarRef.current?.getBoundingClientRect().height ?? 0;
         const tableH = tradeTableRef.current?.scrollHeight ?? 0;
@@ -1867,26 +1871,6 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
                   </React.Fragment>
                 ))}
               </div>
-              {indicatorMode === 'ma' ? (
-                <div className="flex items-center gap-3 overflow-x-auto custom-scrollbar shrink-0">
-                  {MA_SPECS.map((spec, i) => (
-                    <span key={spec.label} className="shrink-0 inline-flex items-baseline gap-1 font-mono whitespace-nowrap">
-                      <span style={{ color: spec.color }}>{spec.label}</span>
-                      <span style={{ color: spec.color }}>{latestInd.ma[i] != null ? latestInd.ma[i].toFixed(2) : '—'}</span>
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 overflow-x-auto custom-scrollbar shrink-0">
-                  {BOLL_SPECS.map(spec => (
-                    <span key={spec.key} className="shrink-0 inline-flex items-baseline gap-1 font-mono whitespace-nowrap">
-                      <span style={{ color: spec.color }}>{spec.label}</span>
-                      <span style={{ color: spec.color }}>{latestInd.boll ? (spec.key === 'upper' ? latestInd.boll.upper : spec.key === 'mid' ? latestInd.boll.mid : latestInd.boll.lower).toFixed(2) : '—'}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-              {/* 悬停行情：日期 + 现/高/开/低/额/幅/量/量比 + 股息率，接在指标数值右侧 */}
               <PriceIndicatorCells
                 name={displayQuote?.name ?? stock.name}
                 price={displayQuote?.price ?? null}
@@ -1895,7 +1879,41 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
               />
             </div>
 
-            {/* 悬停行情信息：KDJ / RSI / MACD + 当日信号（同一行）。 */}
+            {/* MA / BOLL 数值独立成行（与下方 KDJ 行等高、左对齐），右侧挂当日信号 */}
+            <div className="border-b border-app-border shrink-0">
+              <div className="px-3 h-6 flex items-center gap-3 select-none">
+                <div className="flex-1 min-w-0 overflow-x-auto flex items-center gap-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {indicatorMode === 'ma'
+                    ? MA_SPECS.map((spec, i) => (
+                      <span key={spec.label} className="shrink-0 inline-flex items-baseline gap-1 font-mono text-[10px] whitespace-nowrap">
+                        <span style={{ color: spec.color }}>{spec.label}</span>
+                        <span style={{ color: spec.color }}>{latestInd.ma[i] != null ? latestInd.ma[i].toFixed(pricePrecision) : '—'}</span>
+                      </span>
+                    ))
+                    : BOLL_SPECS.map(spec => (
+                      <span key={spec.key} className="shrink-0 inline-flex items-baseline gap-1 font-mono text-[10px] whitespace-nowrap">
+                        <span style={{ color: spec.color }}>{spec.label}</span>
+                        <span style={{ color: spec.color }}>{latestInd.boll ? (spec.key === 'upper' ? latestInd.boll.upper : spec.key === 'mid' ? latestInd.boll.mid : latestInd.boll.lower).toFixed(pricePrecision) : '—'}</span>
+                      </span>
+                    ))}
+                </div>
+                {displayQuote && (
+                  <div className="shrink-0 flex items-center">
+                    <SignalTagsFooter
+                      inline
+                      detailOverlay
+                      win={displayQuote.win}
+                      i={displayQuote.idx}
+                      cfg={tagParamsRef.current}
+                      customTags={customTags}
+                      dividendByYear={dividendByYear}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 悬停行情信息：KDJ / RSI / MACD（同一行）。 */}
             <div className="border-b border-app-border shrink-0">
               <PriceIndicatorGroups
                 name={displayQuote?.name ?? stock.name}
@@ -1903,17 +1921,6 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
                 data={displayQuote?.data ?? null}
                 date={displayQuote ? displayQuote.win?.[displayQuote.idx]?.date : null}
                 pinned={!!pinnedQuote}
-                signal={displayQuote ? (
-                  <SignalTagsFooter
-                    inline
-                    detailOverlay
-                    win={displayQuote.win}
-                    i={displayQuote.idx}
-                    cfg={tagParamsRef.current}
-                    customTags={customTags}
-                    dividendByYear={dividendByYear}
-                  />
-                ) : null}
               />
             </div>
 

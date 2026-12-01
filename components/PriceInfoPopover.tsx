@@ -152,9 +152,10 @@ export function PriceIndicatorCells({
   if (!data) return null;
   const { cells } = buildPriceIndicatorModel(name, price, data);
   return (
-    <div className="flex items-center gap-3 shrink-0 ml-auto">
-      {[...cells].reverse().map(c => cellItem(c.label, c.text, c.cls))}
-      {dividendRate != null && cellItem('股息率', `${dividendRate.toFixed(2)}%`)}
+    <div className="flex items-center gap-3 min-w-0 flex-1">
+      {/* 现/高/开/低/额/幅/量/量比：吸附左侧顺序展示；股息率单独靠最右 */}
+      {cells.map(c => cellItem(c.label, c.text, c.cls))}
+      {dividendRate != null && <span className="ml-auto shrink-0">{cellItem('股息率', `${dividendRate.toFixed(2)}%`)}</span>}
     </div>
   );
 }
