@@ -569,6 +569,9 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
   const [extremeTicks, setExtremeTicks] = useState<ExtremeTick[]>([]);
   // 有效挂单：挂单价格 → 右侧价格轴的像素位置，用于叠加可点击热区（点击进入该挂单的编辑）
   const [activePending, setActivePending] = useState<{ id: string; price: number; side: 'buy' | 'sell' }[]>([]);
+  // 图表 effect 只挂一次：挂单价吸附需要读到最新的挂单列表，用 ref 兜住
+  const activePendingRef = useRef(activePending);
+  activePendingRef.current = activePending;
   const [pendingAxisTicks, setPendingAxisTicks] = useState<{ id: string; y: number }[]>([]);
   // 预览标签判定依据浮窗（hover/点击预览标签时显示）
   const [previewPopup, setPreviewPopup] = useState<{ keyOf: string; date: string; x: number; y: number; detail: string[] } | null>(null);
@@ -885,6 +888,25 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     const clearPress = () => {
       if (pressTimer !== undefined) { window.clearTimeout(pressTimer); pressTimer = undefined; }
     };
+    // 光标 Y → 价格（单一实现）：十字线标签按整数像素绘制，这里也取整后再换算，
+    // 否则浮点 y 会差出约 1 个最小变动价位（如弹窗 41.48、标尺 41.49）。
+    // 再对「已有挂单价格线」做 ±4px 吸附：落在线上时直接取该挂单的精确价格，
+    // 彻底消除亚像素误差导致的少一个最小价位。
+    // 十字线事件校准：库内部用的是 pane 坐标，这里用 sourceEvent 反推两者的差，
+    // 使取价与右标尺/十字线标签严格同一映射（差值异常时不采信）
+    let crosshairYOffset = 0;
+    const priceAtClientY = (clientY: number): number | null => {
+      const s = seriesRef.current;
+      if (!s) return null;
+      const y = Math.round(clientY - el.getBoundingClientRect().top + crosshairYOffset);
+      const raw = s.coordinateToPrice(y) as number | null;
+      if (raw == null || !(raw > 0)) return null;
+      for (const t of activePendingRef.current) {
+        const ty = s.priceToCoordinate(t.price);
+        if (ty != null && Math.abs(ty - y) <= 4) return t.price;
+      }
+      return raw;
+    };
     const onPressDown = (e: PointerEvent) => {
       // 交易弹窗已打开时，长按交给"取价"逻辑处理：不能再召唤一个新的交易弹窗（否则长按会把它挪到别处）
       if (e.button !== 0 || !quickTradeRef.current || priceProbeEnabledRef.current) return;
@@ -894,10 +916,8 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
       const down = { clientX: e.clientX, clientY: e.clientY };
       pressTimer = window.setTimeout(() => {
         pressTimer = undefined;
-        const s = seriesRef.current;
-        if (!s) return;
-        const y = down.clientY - el.getBoundingClientRect().top;
-        const price = s.coordinateToPrice(y) as number | null;
+        if (!seriesRef.current) return;
+        const price = priceAtClientY(down.clientY);
         if (price == null) return;
         const lastClose = klinesRef.current?.length ? klinesRef.current[klinesRef.current.length - 1].close : 0;
         const refPrice = stock.price > 0 ? stock.price : lastClose;
@@ -925,12 +945,7 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     // 触屏（touch/pen）：手指滑动即回填（按下那一刻先取一次，抬起即停）。
     let probeActive = false;
     let probePointerId: number | null = null;
-    const probePriceAt = (clientY: number): number | null => {
-      const s = seriesRef.current;
-      if (!s) return null;
-      const price = s.coordinateToPrice(clientY - el.getBoundingClientRect().top) as number | null;
-      return price != null && price > 0 ? price : null;
-    };
+    const probePriceAt = (clientY: number): number | null => priceAtClientY(clientY);
     const onProbeDown = (e: PointerEvent) => {
       if (!priceProbeEnabledRef.current) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1034,6 +1049,12 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     pinnedCrosshairRef.current = updatePinnedX;
     const onCrosshairMove = (param: MouseEventParams) => {
       const q = tryBuildQuote(param);
+      // 用库自己的坐标反推校准量：保证取价与右标尺/十字线标签是同一套映射
+      const src = param.sourceEvent;
+      if (src && param.point && typeof src.clientY === 'number') {
+        const d = param.point.y - (src.clientY - el.getBoundingClientRect().top);
+        if (Math.abs(d) <= 8) crosshairYOffset = d;
+      }
       const pinned = pinnedRef.current;
       if (pinned) {
         // 固定态：上方信息栏内容冻结在点击的那一天，不再随鼠标所在 K 线变化
