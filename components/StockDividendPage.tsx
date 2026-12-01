@@ -1319,7 +1319,8 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
                   ref={ttlPanelRef}
                   role="dialog"
                   style={{ top: rect.bottom + 4, left }}
-                  className="fixed z-[9999] bg-app-card border border-app-border rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.55)] py-2 px-2 text-[10px] text-app-text w-[190px]"
+                  // 层重要高于宿主交易弹窗（回测 K 线呼出时 z-10000）：否则面板被弹窗盖住，表现为「点了挂单没反应」
+                  className="fixed z-[10002] bg-app-card border border-app-border rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.55)] py-2 px-2 text-[10px] text-app-text w-[190px]"
                   onMouseEnter={() => clearHideTimer()}
                   onMouseLeave={() => scheduleHide()}
                   onMouseDown={(e) => e.stopPropagation()}
@@ -1335,14 +1336,14 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
                     )}
                   </div>
                   <div className="my-1.5 h-px bg-app-border" />
-                  {/* 中间：TTL 天数选择 */}
-                  <div className="grid grid-cols-5 gap-1">
+                  {/* 中间：TTL 天数选择（分段控件，与对账单页「全部/已持仓/…」同一套样式） */}
+                  <div className="flex items-center gap-0.5 rounded-lg bg-app-input p-0.5">
                     {opts.map(n => (
                       <button
                         key={n}
                         type="button"
                         onClick={() => { if (onSetTTL) onSetTTL(t, n); }}
-                        className={`py-1 text-[10px] rounded cursor-pointer select-none hover:bg-app-text/10 leading-none ${n === ttl ? 'text-app-text font-bold bg-app-text/10' : 'text-app-subtext'}`}
+                        className={`flex-1 px-1 py-0.5 rounded-md text-[10px] text-center whitespace-nowrap transition-colors ${n === ttl ? 'bg-app-card text-indigo-400 font-semibold shadow-sm' : 'text-app-subtext hover:text-app-text'}`}
                       >
                         {n}天
                       </button>
@@ -4293,21 +4294,33 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   useEffect(() => {
     try { localStorage.setItem('stock_header_actions_collapsed', headerActionsCollapsed ? '1' : '0'); } catch { /* ignore */ }
   }, [headerActionsCollapsed]);
-  const headerSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const headerSwipeRef = useRef<{ x: number; y: number; fired: boolean } | null>(null);
   const onHeaderActionsPointerDown = (e: React.PointerEvent) => {
-    headerSwipeRef.current = { x: e.clientX, y: e.clientY };
+    headerSwipeRef.current = { x: e.clientX, y: e.clientY, fired: false };
   };
-  // 手势判定：水平位移 ≥40px 且明显大于垂直位移才生效，避免与滚动/点击冲突
-  const onHeaderActionsPointerUp = (e: React.PointerEvent) => {
+  // 手势判定：水平位移 ≥40px 且明显大于垂直位移才生效，避免与滚动/点击冲突。
+  // 在 move 阶段就判定并执行：移动端一旦开始滑动，浏览器可能把 pointerup 变成 pointercancel，
+  // 只在 up 判定会丢事件（表现为「滑了没反应」）。
+  const evalHeaderSwipe = (e: React.PointerEvent, isEnd: boolean) => {
     const start = headerSwipeRef.current;
-    headerSwipeRef.current = null;
     if (!start) return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
-    if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (start.fired) {
+      if (isEnd) headerSwipeRef.current = null;
+      return;
+    }
+    if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) {
+      if (isEnd) headerSwipeRef.current = null;
+      return;
+    }
+    start.fired = true;
     if (!headerActionsCollapsed && dx > 0) setHeaderActionsCollapsed(true); // 右滑：收起
     else if (headerActionsCollapsed && dx < 0) setHeaderActionsCollapsed(false); // 左滑：展开
+    if (isEnd) headerSwipeRef.current = null;
   };
+  const onHeaderActionsPointerMove = (e: React.PointerEvent) => evalHeaderSwipe(e, false);
+  const onHeaderActionsPointerUp = (e: React.PointerEvent) => evalHeaderSwipe(e, true);
   const capitalHeaderRowRef = useRef<HTMLDivElement>(null);
   const capitalHeaderTitleRef = useRef<HTMLHeadingElement>(null);
   const capitalHeaderButtonsRef = useRef<HTMLDivElement>(null);
@@ -6477,8 +6490,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
           <div
             ref={capitalHeaderButtonsRef}
             onPointerDown={onHeaderActionsPointerDown}
+            onPointerMove={onHeaderActionsPointerMove}
             onPointerUp={onHeaderActionsPointerUp}
             onPointerCancel={() => { headerSwipeRef.current = null; }}
+            // pan-y：纵向仍交给页面滚动，横向手势不被浏览器（含 iOS 侧滑返回）抢走，才能稳定识别左右滑
+            style={{ touchAction: 'pan-y' }}
             className="ml-auto pb-1.5 shrink-0 flex justify-end items-center gap-0.5 sm:gap-1.5 lg:gap-2"
           >
             {headerActionsCollapsed ? (<>
