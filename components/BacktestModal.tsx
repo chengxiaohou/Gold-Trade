@@ -47,6 +47,10 @@ export interface BacktestModalProps {
   suspendEsc?: boolean;
   // 点击价格轴上的挂单价格标签 → 打开交易弹窗并进入该挂单的编辑状态
   onPendingTradeClick?: (tradeId: string, clientX: number, clientY: number) => void;
+  // 交易弹窗打开时，把光标所在的 Y 轴价格实时回填到弹窗（见 priceProbeEnabled）
+  onChartPricePick?: (price: number) => void;
+  // 是否响应取价：PC 端只有「按下并移动」才回填（纯悬停不改价），触屏端滑动即回填
+  priceProbeEnabled?: boolean;
 }
 
 interface RuleEditorProps {
@@ -159,7 +163,7 @@ const openScheme = (url: string): void => {
   document.body.removeChild(a);
 };
 
-export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, customTags, onQuickTrade, suspendEsc, onPendingTradeClick }: BacktestModalProps) {
+export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, customTags, onQuickTrade, suspendEsc, onPendingTradeClick, onChartPricePick, priceProbeEnabled }: BacktestModalProps) {
   // 按下 ESC 关闭回测弹窗（挂载期内只挂一次监听；onClose 用 ref 取最新，
   // 避免父级内联 onClose 触发重挂导致"按两次才关"）
   const onCloseRef = useRef(onClose);
@@ -173,6 +177,11 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
   // 挂单标签点击：同样用 ref 取最新回调
   const pendingTradeClickRef = useRef(onPendingTradeClick);
   pendingTradeClickRef.current = onPendingTradeClick;
+  // 交易弹窗取价：回填回调与启用开关同样用 ref 取最新（图表 effect 只跑一次）
+  const pricePickRef = useRef(onChartPricePick);
+  pricePickRef.current = onChartPricePick;
+  const priceProbeEnabledRef = useRef(priceProbeEnabled);
+  priceProbeEnabledRef.current = priceProbeEnabled;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !suspendEscRef.current) onCloseRef.current();
@@ -877,7 +886,8 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
       if (pressTimer !== undefined) { window.clearTimeout(pressTimer); pressTimer = undefined; }
     };
     const onPressDown = (e: PointerEvent) => {
-      if (e.button !== 0 || !quickTradeRef.current) return;
+      // 交易弹窗已打开时，长按交给"取价"逻辑处理：不能再召唤一个新的交易弹窗（否则长按会把它挪到别处）
+      if (e.button !== 0 || !quickTradeRef.current || priceProbeEnabledRef.current) return;
       clearPress();
       pressStartX = e.clientX;
       pressStartY = e.clientY;
@@ -909,6 +919,39 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     window.addEventListener('pointerup', onPressEnd);
     window.addEventListener('pointercancel', onPressEnd);
     window.addEventListener('wheel', onPressEnd, { passive: true });
+
+    // —— 交易弹窗取价：把光标所在的 Y 轴价格实时回填到挂单价格 ——
+    // PC（mouse）：必须「按下并移动」才回填，纯悬停不改价格，避免误改；
+    // 触屏（touch/pen）：手指滑动即回填（按下那一刻先取一次，抬起即停）。
+    let probeActive = false;
+    let probePointerId: number | null = null;
+    const probePriceAt = (clientY: number): number | null => {
+      const s = seriesRef.current;
+      if (!s) return null;
+      const price = s.coordinateToPrice(clientY - el.getBoundingClientRect().top) as number | null;
+      return price != null && price > 0 ? price : null;
+    };
+    const onProbeDown = (e: PointerEvent) => {
+      if (!priceProbeEnabledRef.current) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      probeActive = true;
+      probePointerId = e.pointerId;
+      if (e.pointerType === 'mouse') return; // 鼠标：等 move 再取价（按住不动的单击不改价）
+      const p = probePriceAt(e.clientY);
+      if (p != null) pricePickRef.current?.(p);
+    };
+    const onProbeMove = (e: PointerEvent) => {
+      if (!probeActive || !priceProbeEnabledRef.current) return;
+      if (probePointerId !== null && e.pointerId !== probePointerId) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) { probeActive = false; return; }
+      const p = probePriceAt(e.clientY);
+      if (p != null) pricePickRef.current?.(p);
+    };
+    const onProbeEnd = () => { probeActive = false; probePointerId = null; };
+    el.addEventListener('pointerdown', onProbeDown);
+    window.addEventListener('pointermove', onProbeMove);
+    window.addEventListener('pointerup', onProbeEnd);
+    window.addEventListener('pointercancel', onProbeEnd);
 
     // 兜底：容器尺寸变化（flex 拉伸/弹窗缩放）时强制重绘一次，并重算覆盖层标签
     let ro: ResizeObserver | null = null;
@@ -1038,6 +1081,10 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
       window.removeEventListener('pointerup', onPressEnd);
       window.removeEventListener('pointercancel', onPressEnd);
       window.removeEventListener('wheel', onPressEnd);
+      el.removeEventListener('pointerdown', onProbeDown);
+      window.removeEventListener('pointermove', onProbeMove);
+      window.removeEventListener('pointerup', onProbeEnd);
+      window.removeEventListener('pointercancel', onProbeEnd);
       el.style.touchAction = '';
       if (chartInstance.current) { chartInstance.current.remove(); chartInstance.current = null; }
       seriesRef.current = null;

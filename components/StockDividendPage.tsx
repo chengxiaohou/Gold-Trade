@@ -5587,6 +5587,17 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     openTradeInfo(new DOMRect(clientX, clientY, 0, 0), backtestStock, { side, price, aboveBacktest: true });
   };
 
+  // 回测 K 线取价：交易弹窗打开时（含编辑已有挂单），把光标所在的 Y 轴价格回填到挂单价格，
+  // 备注按点行回填同一套规则联动（股息率随价格变化重算）。
+  const handleChartPricePick = (price: number) => {
+    const s = tradeInfoStock;
+    if (!s || !(price > 0)) return;
+    const next = formatPrice(price, s.name);
+    setAddTradePrice(prev => (prev === next ? prev : next));
+    // 备注按输入框实际显示的价格算股息率，避免与输入框四舍五入后的价格不一致
+    applyGridNoteForPickedPrice(s, Number(next) || price, '');
+  };
+
   // 对账单页 Excel 差异行：回填交易弹窗（方向/价格/数量），并把成交时间锁定为 Excel 记录的时间
   const handleCreateTradeFromExcel = useCallback((payload: {
     code: string; name: string; side: 'buy' | 'sell'; price: number; shares: number; filledAt: number; anchor: DOMRect;
@@ -7930,7 +7941,9 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                   {srPreviewText && (
                     <div
                       ref={srTooltipRef}
-                      className="fixed z-[60] bg-app-card border border-slate-500/40 rounded-lg overflow-hidden text-[11px] shadow-[0_8px_30px_rgba(0,0,0,0.55)] text-left flex flex-col"
+                      // 层重要压在宿主交易弹窗之上：回测 K 线/对账单页呼出时交易弹窗被抬到 z-10000/z-100，
+                      // 这里若固定 z-60 会被完全挡住（表现为点了按钮没反应）
+                      className={`fixed ${tradeInfoAboveBacktest ? 'z-[10001]' : tradeInfoAboveAccount ? 'z-[101]' : 'z-[61]'} bg-app-card border border-slate-500/40 rounded-lg overflow-hidden text-[11px] shadow-[0_8px_30px_rgba(0,0,0,0.55)] text-left flex flex-col`}
                       style={backdropMode
                         ? { ...centeredPopupStyle(), maxWidth: 'calc(100vw - 24px)', tabSize: 8 }
                         : { top: srTooltipAbove, left: srTooltipOffset, tabSize: 8, maxHeight: 'calc(100vh - 20px)' }}
@@ -9315,7 +9328,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             cancelListSrHoverLeave();
           }}
           onMouseLeave={() => handleListSrHoverLeave()}
-          className={`fixed z-[60] bg-app-card border border-slate-500/40 rounded-lg overflow-hidden text-[11px] shadow-[0_8px_30px_rgba(0,0,0,0.55)] text-left flex flex-col ${listSrTooltipHidden ? ' invisible' : ''}`}
+          // 层重要压在宿主弹窗之上：交易弹窗从回测 K 线呼出时为 z-10000、对账单页为 z-100，固定 z-60 会被完全挡住
+          className={`fixed ${tradeInfoAboveBacktest ? 'z-[10001]' : tradeInfoAboveAccount ? 'z-[101]' : 'z-[60]'} bg-app-card border border-slate-500/40 rounded-lg overflow-hidden text-[11px] shadow-[0_8px_30px_rgba(0,0,0,0.55)] text-left flex flex-col ${listSrTooltipHidden ? ' invisible' : ''}`}
           style={backdropMode
             ? { ...centeredPopupStyle(), maxWidth: 'calc(100vw - 24px)', tabSize: 8 }
             : { top: listSrTooltipAbove, left: listSrTooltipOffset, tabSize: 8, maxHeight: 'calc(100vh - 20px)' }}
@@ -9917,7 +9931,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         );
       })()}
       {backtestStock && (
-        <BacktestModal stock={backtestStock} onClose={() => setBacktestStock(null)} onPresetsDirty={onBacktestPresetsDirty} tagParams={tagParams} customTags={customTags} onQuickTrade={handleChartQuickTrade} suspendEsc={!!tradeInfoStock} onPendingTradeClick={handlePendingPriceEdit} />
+        <BacktestModal stock={backtestStock} onClose={() => setBacktestStock(null)} onPresetsDirty={onBacktestPresetsDirty} tagParams={tagParams} customTags={customTags} onQuickTrade={handleChartQuickTrade} suspendEsc={!!tradeInfoStock} onPendingTradeClick={handlePendingPriceEdit} onChartPricePick={handleChartPricePick} priceProbeEnabled={!!tradeInfoStock && (tradeInfoAboveBacktest || tradeInfoStock.code === backtestStock?.code)} />
       )}
     </div>
   );
