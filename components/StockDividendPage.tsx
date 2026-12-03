@@ -4369,8 +4369,9 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 滚动播报条目：持仓买入单相对现价的涨跌提醒。
   // 口径固定为做T配对（avg 口径没有单笔概念），「可领取」跟随页面含税开关；
   // 价格取自 displayStocks（与「价格」列完全同源，历史模式下也随列一致）。
+  // 小眼睛（bollHidden）关掉的股票视为"不关注"，不进入播报。
   const tickerItems = useMemo(
-    () => buildTickerItems(displayStocks, {
+    () => buildTickerItems(displayStocks.filter(s => !s.bollHidden), {
       upThreshold: tickerUpThreshold,
       downThreshold: tickerDownThreshold,
       maxPerStock: tickerMaxPerStock,
