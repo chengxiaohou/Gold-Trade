@@ -2166,7 +2166,7 @@ export default function App() {
         : [...prev, { side, file, paths }]);
     };
 
-    // 渲染一条差异（子条目递归展开）；本地来源用挂单黄 + 「本地」标签，云端来源保持默认样式。
+    // 渲染一条差异（子条目递归展开）；本地来源用主题紫 + 「本地」标签，云端来源保持默认样式。
     // 只有"整条记录"级别的条目（unit）可丢弃，实体内部的细节字段不单独丢弃；
     // 若子条目本身已是记录级（如某只股票下的多条交易记录），则父条目不再提供整块丢弃。
     const renderDiffItems = (
@@ -2190,7 +2190,7 @@ export default function App() {
         const tone = dimmed
           ? 'text-app-subtext line-through opacity-40'
           : isLocal && opts.tagLocal
-            ? (depth === 0 ? 'text-brand-softYellow font-semibold' : 'text-brand-softYellow')
+            ? (depth === 0 ? 'text-brand-indigo font-semibold' : 'text-brand-indigo')
             : depth > 0
               ? 'text-app-rowtext'
               : 'text-app-text font-semibold';
@@ -2204,7 +2204,7 @@ export default function App() {
                 {d.text}
               </div>
               {depth === 0 && isLocal && opts.tagLocal && (
-                <span className="shrink-0 mt-[1px] text-[9px] leading-[14px] px-1 rounded bg-[var(--soft-yellow-bg)] text-brand-softYellow border border-[var(--soft-yellow-border)]">本地</span>
+                <span className="shrink-0 mt-[1px] text-[9px] leading-[14px] px-1 rounded bg-indigo-500/10 text-brand-indigo border border-indigo-500/20">本地</span>
               )}
               {canDiscard && (
                 <button
@@ -2278,7 +2278,7 @@ export default function App() {
             <p className="text-[10px] text-app-subtext mb-2 leading-tight whitespace-nowrap">将覆盖本地交易记录</p>
           )}
           {downloadDiff && (
-            <p className="text-[10px] text-app-subtext mb-2 leading-tight">云端改动默认保留；黄色为本地的改动。行尾 × 可丢弃该条</p>
+            <p className="text-[10px] text-app-subtext mb-2 leading-tight">云端改动默认保留；紫色为本地的改动。行尾 × 可丢弃该条</p>
           )}
           {/* 差异明细：上传 = 本地 vs 基线；下载 = 云端 vs 基线（同一套渲染） */}
           {(cloudConfirm === 'upload' || downloadDiff) && (
