@@ -269,9 +269,22 @@ export function isStockCloudDirty(baseline: string | null, current: string): boo
 // 输入：基线指纹（上次成功上传/下载时写入的 buildStockCloudFingerprint 结果，本身即一份完整快照 JSON）
 //      与当前指纹。输出：人类可读的差异条目；基线缺失/无法解析时返回 null（首次上传，无可对比的历史备份）。
 export type CloudDiffKind = 'add' | 'remove' | 'change';
+// 差异条目的数据定位（相对某一侧快照）：
+//   - string：对象字段名
+//   - { id }：带 id 的实体数组中的某个元素
+//   - { value }：标量数组中的某个值
+//   - number：无 id 的对象数组中的下标
+export type DiffPathSeg = string | number | { id: string } | { value: unknown };
 export interface CloudDiffItem {
   kind: CloudDiffKind;
   text: string;
+  /** 该差异命中的数据位置（多条表示一条展示合并了多处改动）；缺省表示无法精确定位、不可单独丢弃 */
+  paths?: DiffPathSeg[][];
+  /** 子条目（同一实体内的多条改动），每条可独立丢弃 */
+  children?: CloudDiffItem[];
+  /** 是否为一个"可整体丢弃"的独立单元：实体级的新增/删除/更新、顶层字段变化为 true；
+   *  实体内部的细节字段为 false（细节不单独丢弃，丢弃的是它所属的整条记录） */
+  unit?: boolean;
 }
 
 type AnyObj = Record<string, unknown>;
@@ -388,13 +401,11 @@ function parseCloudSnapshot(raw: string | null): CloudSnapshot | null {
   }
 }
 
-/** 对比两个同结构对象，返回已加 bullet 的可读差异行（· 字段: 旧 → 新）；
- *  遇到子数组时：若子字段 hints 里带 idKey（实体数组），递归走 diffArray 下钻并嵌套缩进；
- *  否则作为整体给出"已更新"概括 */
-function collectFieldChanges(a: AnyObj, b: AnyObj, hints: DiffHints): string[] {
-  const out: string[] = [];
-  const indent = '  ';
-  const bullet = (s: string) => `- ${s}`;
+/** 对比两个同结构对象，返回差异子条目（每条都带数据定位，可单独丢弃）；
+ *  遇到子数组时：若子字段 hints 里带 idKey（实体数组），递归走 diffArray 下钻；
+ *  否则作为整体给出"已更新"概括（丢弃时整块回退到基线） */
+function collectFieldChanges(a: AnyObj, b: AnyObj, hints: DiffHints, path: DiffPathSeg[]): CloudDiffItem[] {
+  const out: CloudDiffItem[] = [];
 
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
     const label = hints.labels?.[key] ?? key;
@@ -402,33 +413,32 @@ function collectFieldChanges(a: AnyObj, b: AnyObj, hints: DiffHints): string[] {
     const av = a[key];
     const bv = b[key];
     if (sameValue(av, bv)) continue;
+    const keyPath = [...path, key];
     if (Array.isArray(av) || Array.isArray(bv)) {
       if (child.idKey) {
         const sub: CloudDiffItem[] = [];
-        diffArray(Array.isArray(av) ? av : [], Array.isArray(bv) ? bv : [], '', child, sub);
-        for (const s of sub) {
-          // 子数组的每个条目（新增/删除/合并 change）以减号开头，多行内容整体缩进一层
-          const block = s.text.split('\n');
-          out.push(bullet(block[0]));
-          for (const l of block.slice(1)) out.push(`${indent}${indent}${l}`);
-        }
+        diffArray(Array.isArray(av) ? av : [], Array.isArray(bv) ? bv : [], '', child, sub, keyPath);
+        for (const s of sub) out.push(s);
       } else if (Array.isArray(av) && Array.isArray(bv)) {
-        if (av.length !== bv.length) out.push(bullet(`${label}: ${av.length} 项 → ${bv.length} 项`));
-        else out.push(bullet(`${label}: 内容已更新`));
+        out.push({
+          kind: 'change',
+          text: av.length !== bv.length ? `${label}: ${av.length} 项 → ${bv.length} 项` : `${label}: 内容已更新`,
+          paths: [keyPath],
+        });
       } else {
-        out.push(bullet(`${label}: 已更新`));
+        out.push({ kind: 'change', text: `${label}: 已更新`, paths: [keyPath] });
       }
     } else if (isPlainObject(av) || isPlainObject(bv)) {
-      out.push(bullet(`${label}: 已更新`));
+      out.push({ kind: 'change', text: `${label}: 已更新`, paths: [keyPath] });
     } else {
-      out.push(bullet(`${label}: ${leafText(av, child)} → ${leafText(bv, child)}`));
+      out.push({ kind: 'change', text: `${label}: ${leafText(av, child)} → ${leafText(bv, child)}`, paths: [keyPath] });
     }
   }
   return out;
 }
 
 /** 通用递归比对：对象逐字段下钻；数组交 diffArray；标量不同则产出一条差异 */
-function diffNode(a: unknown, b: unknown, prefix: string, hints: DiffHints, out: CloudDiffItem[]): void {
+function diffNode(a: unknown, b: unknown, prefix: string, hints: DiffHints, out: CloudDiffItem[], path: DiffPathSeg[] = []): void {
   if (isPlainObject(a) || isPlainObject(b)) {
     const ao: AnyObj = isPlainObject(a) ? a : {};
     const bo: AnyObj = isPlainObject(b) ? b : {};
@@ -437,30 +447,33 @@ function diffNode(a: unknown, b: unknown, prefix: string, hints: DiffHints, out:
       const child = hints.fields?.[key] ?? {};
       const av = ao[key];
       const bv = bo[key];
+      const keyPath = [...path, key];
       if (isPlainObject(av) || isPlainObject(bv) || Array.isArray(av) || Array.isArray(bv)) {
         // 复杂子节点：sectionPrefix 直接作段落前缀；label 为空表示顺延当前前缀（如 stockTrades）
         const nextPrefix = child.sectionPrefix
           ? `${prefix}${child.sectionPrefix}`
           : (label ? `${prefix}${label}·` : prefix);
-        diffNode(av, bv, nextPrefix, child, out);
+        diffNode(av, bv, nextPrefix, child, out, keyPath);
       } else if (!sameValue(av, bv)) {
-        out.push({ kind: 'change', text: `${prefix}${label} ${leafText(av, child)} → ${leafText(bv, child)}` });
+        out.push({ kind: 'change', unit: true, text: `${prefix}${label} ${leafText(av, child)} → ${leafText(bv, child)}`, paths: [keyPath] });
       }
     }
     return;
   }
   if (Array.isArray(a) || Array.isArray(b)) {
-    diffArray(Array.isArray(a) ? a : [], Array.isArray(b) ? b : [], prefix, hints, out);
+    diffArray(Array.isArray(a) ? a : [], Array.isArray(b) ? b : [], prefix, hints, out, path);
     return;
   }
-  if (!sameValue(a, b)) out.push({ kind: 'change', text: `${prefix} ${leafText(a, hints)} → ${leafText(b, hints)}` });
+  if (!sameValue(a, b)) {
+    out.push({ kind: 'change', text: `${prefix} ${leafText(a, hints)} → ${leafText(b, hints)}`, paths: path.length ? [path] : undefined, unit: true });
+  }
 }
 
-function diffArray(a: unknown[], b: unknown[], prefix: string, hints: DiffHints, out: CloudDiffItem[]): void {
+function diffArray(a: unknown[], b: unknown[], prefix: string, hints: DiffHints, out: CloudDiffItem[], path: DiffPathSeg[] = []): void {
   const base = prefix.endsWith('·') ? prefix.slice(0, -1) : prefix;
   const noun = hints.noun ?? '';
 
-  // 按 id 匹配的实体数组：识别新增/删除，并对同 id 的元素合并字段差异为一条
+  // 按 id 匹配的实体数组：识别新增/删除，并对同 id 的元素合并字段差异为一条（明细作为可逐条丢弃的子条目）
   if (hints.idKey) {
     const key = hints.idKey;
     const describe = hints.describe ?? ((o: AnyObj) => String(o[key] ?? ''));
@@ -470,42 +483,35 @@ function diffArray(a: unknown[], b: unknown[], prefix: string, hints: DiffHints,
     for (const o of a) if (isPlainObject(o)) aMap.set(String(o[key]), o);
     for (const o of b) if (isPlainObject(o)) bMap.set(String(o[key]), o);
 
-    for (const [k, o] of bMap) if (!aMap.has(k)) out.push({ kind: 'add', text: `${base}新增${noun}「${describe(o)}」` });
-    for (const [k, o] of aMap) if (!bMap.has(k)) out.push({ kind: 'remove', text: `${base}删除${noun}「${describe(o)}」` });
+    for (const [k, o] of bMap) if (!aMap.has(k)) out.push({ kind: 'add', unit: true, text: `${base}新增${noun}「${describe(o)}」`, paths: [[...path, { id: k }]] });
+    for (const [k, o] of aMap) if (!bMap.has(k)) out.push({ kind: 'remove', unit: true, text: `${base}删除${noun}「${describe(o)}」`, paths: [[...path, { id: k }]] });
     for (const [k, oa] of aMap) {
       const ob = bMap.get(k);
       if (!ob || sameValue(oa, ob)) continue;
+      const entityPath = [...path, { id: k }];
       const head = `${base}更新「${describe(ob)}」`;
-      const lines = collectFieldChanges(oa, ob, itemHints);
-      if (lines.length === 0) {
-        out.push({ kind: 'change', text: head });
-      } else {
-        // 同一条实体里多个字段改动合并成一条，最多展示 8 条明细，超出折叠为"…另有 N 项"
-        const MAX_INLINE = 8;
-        const inline = lines.slice(0, MAX_INLINE).map(l => `  ${l}`).join('\n');
-        const tail = lines.length > MAX_INLINE ? `\n  - …另有 ${lines.length - MAX_INLINE} 项` : '';
-        out.push({ kind: 'change', text: `${head}\n${inline}${tail}` });
-      }
+      const children = collectFieldChanges(oa, ob, itemHints, entityPath);
+      out.push({ kind: 'change', unit: true, text: head, paths: [entityPath], children: children.length ? children : undefined });
     }
     return;
   }
 
-  // 标量数组：按集合差异给出新增/移除的具体元素
+  // 标量数组：按集合差异给出新增/移除的具体元素（定位用值本身，避免下标漂移）
   const allPrimitive = [...a, ...b].every(v => !isPlainObject(v) && !Array.isArray(v));
   if (allPrimitive) {
     const aSet = new Map(a.map(v => [stableStringify(norm(v)), v]));
     const bSet = new Map(b.map(v => [stableStringify(norm(v)), v]));
-    for (const [k, v] of bSet) if (!aSet.has(k)) out.push({ kind: 'add', text: `${base}新增 ${displayValue(v)}` });
-    for (const [k, v] of aSet) if (!bSet.has(k)) out.push({ kind: 'remove', text: `${base}移除 ${displayValue(v)}` });
+    for (const [k, v] of bSet) if (!aSet.has(k)) out.push({ kind: 'add', unit: true, text: `${base}新增 ${displayValue(v)}`, paths: [[...path, { value: v }]] });
+    for (const [k, v] of aSet) if (!bSet.has(k)) out.push({ kind: 'remove', unit: true, text: `${base}移除 ${displayValue(v)}`, paths: [[...path, { value: v }]] });
     return;
   }
 
   // 无匹配键的对象数组：按索引下钻
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) {
-    if (i >= a.length) out.push({ kind: 'add', text: `${base}[${i + 1}] 新增` });
-    else if (i >= b.length) out.push({ kind: 'remove', text: `${base}[${i + 1}] 移除` });
-    else diffNode(a[i], b[i], `${base}[${i + 1}]`, hints.item ?? {}, out);
+    if (i >= a.length) out.push({ kind: 'add', unit: true, text: `${base}[${i + 1}] 新增`, paths: [[...path, i]] });
+    else if (i >= b.length) out.push({ kind: 'remove', unit: true, text: `${base}[${i + 1}] 移除`, paths: [[...path, i]] });
+    else diffNode(a[i], b[i], `${base}[${i + 1}]`, hints.item ?? {}, out, [...path, i]);
   }
 }
 
@@ -787,4 +793,169 @@ export function collectStockNamesFromSnapshot(raw: string | null): Record<string
   } catch {
     return {};
   }
+}
+
+// ===== 三方合并（基线 / 本地 / 云端），用于「下载前差异对比 → 合并本地」=====
+// 三份输入都是同一套归一化快照（指纹 JSON 解析结果），因此可以只做结构合并：
+//   - 只有一侧相对基线有改动 → 取改动侧；
+//   - 两侧改成同一个值 → 取该值；
+//   - 两侧都改且不同 → 冲突，统一以本地为准（与"本地优先"的整体策略一致）；
+//   - 对象逐 key 下钻；元素都带 id 的对象数组按 id 匹配后逐元素递归（新增保留、删除生效）。
+function isPlainObjectValue(v: unknown): v is AnyObj {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+// 数组元素是否全部带字符串 id（可按 id 匹配合并）
+function isIdArray(v: unknown): v is Array<AnyObj & { id: string }> {
+  return Array.isArray(v) && v.every(e => isPlainObjectValue(e) && typeof (e as AnyObj).id === 'string');
+}
+
+function mergeThreeWayValue(base: unknown, local: unknown, cloud: unknown): unknown {
+  const same = (x: unknown, y: unknown) => stableStringifyFingerprint(x ?? null) === stableStringifyFingerprint(y ?? null);
+  if (same(local, cloud)) return local; // 两边一致（含都未改）
+  if (same(local, base)) return cloud;  // 本地未改 → 采用云端
+  if (same(cloud, base)) return local;  // 云端未改 → 保留本地
+  if (isPlainObjectValue(base) && isPlainObjectValue(local) && isPlainObjectValue(cloud)) {
+    const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(cloud)]);
+    const out: AnyObj = {};
+    for (const k of keys) {
+      const v = mergeThreeWayValue(base[k], local[k], cloud[k]);
+      // 与指纹序列化口径一致：空值字段不写入
+      if (norm(v) !== null) out[k] = v;
+    }
+    return out;
+  }
+  if (isIdArray(base) && isIdArray(local) && isIdArray(cloud)) {
+    const byId = (list: Array<AnyObj & { id: string }>) => new Map(list.map(e => [e.id, e]));
+    const baseMap = byId(base), localMap = byId(local), cloudMap = byId(cloud);
+    // 顺序：本地顺序在前，云端独有的追加在后（纯基线里已有的条目在两侧都被删掉时自然消失）
+    const ids = [...local.map(e => e.id), ...cloud.map(e => e.id).filter(id => !localMap.has(id))];
+    const out: AnyObj[] = [];
+    for (const id of ids) {
+      const v = mergeThreeWayValue(baseMap.get(id), localMap.get(id), cloudMap.get(id));
+      if (isPlainObjectValue(v)) out.push(v);
+    }
+    return out;
+  }
+  return local; // 冲突：本地优先
+}
+
+/** 三方合并两份同结构快照；任一侧无法解析时返回 null（调用方应退回普通覆盖下载） */
+export function mergeCloudSnapshots(
+  base: string | null,
+  local: string,
+  cloud: string,
+): AnyObj | null {
+  return mergeCloudSnapshotsWithDiscards(base, local, cloud, []);
+}
+
+// ===== 逐条丢弃（下载差异面板里点掉某一条差异）=====
+// 语义：某条差异被丢弃 = 把该差异对应的数据位置回退到基线值（基线没有则删除）。
+// 回退后再做三方合并，于是"丢弃本地改动"会自然让位给云端改动，反之亦然。
+export interface DiffDiscard {
+  side: 'local' | 'cloud';
+  paths: DiffPathSeg[][];
+}
+
+function cloneJson<T>(v: T): T {
+  return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
+}
+
+/**
+ * 把 node 在 path 位置的值恢复成 baseNode 的对应值（base 没有该值则删除）。
+ * 返回新的 node（不修改入参），因此可以安全地对快照副本反复调用。
+ */
+function revertPath(node: unknown, baseNode: unknown, path: DiffPathSeg[]): unknown {
+  if (path.length === 0) return cloneJson(baseNode);
+  const seg = path[0];
+  const rest = path.slice(1);
+
+  if (typeof seg === 'object' && seg !== null && 'id' in seg) {
+    const arr: AnyObj[] = Array.isArray(node) ? node.slice() : [];
+    const baseArr: AnyObj[] = Array.isArray(baseNode) ? baseNode : [];
+    const i = arr.findIndex(e => isPlainObjectValue(e) && e.id === seg.id);
+    const bi = baseArr.findIndex(e => isPlainObjectValue(e) && e.id === seg.id);
+    const baseEl = bi >= 0 ? baseArr[bi] : undefined;
+    if (rest.length === 0) {
+      // 基线没有该元素 → 该元素是这一侧新增的，丢弃即删除；基线有 → 回填基线版本
+      if (baseEl === undefined) { if (i >= 0) arr.splice(i, 1); }
+      else if (i >= 0) arr[i] = cloneJson(baseEl);
+      else arr.push(cloneJson(baseEl));
+    } else if (i >= 0) {
+      arr[i] = revertPath(arr[i], baseEl, rest) as AnyObj;
+    }
+    return arr;
+  }
+
+  if (typeof seg === 'object' && seg !== null && 'value' in seg) {
+    const key = stableStringify(norm((seg as { value: unknown }).value));
+    const arr: unknown[] = Array.isArray(node) ? node.slice() : [];
+    const i = arr.findIndex(x => stableStringify(norm(x)) === key);
+    if (rest.length === 0) {
+      if (i >= 0) arr.splice(i, 1);
+      else {
+        const baseArr: unknown[] = Array.isArray(baseNode) ? baseNode : [];
+        const bi = baseArr.findIndex(x => stableStringify(norm(x)) === key);
+        if (bi >= 0) arr.splice(Math.min(bi, arr.length), 0, cloneJson(baseArr[bi]));
+      }
+    }
+    return arr;
+  }
+
+  if (typeof seg === 'number') {
+    const arr: unknown[] = Array.isArray(node) ? node.slice() : [];
+    const baseArr: unknown[] = Array.isArray(baseNode) ? baseNode : [];
+    const baseEl = baseArr[seg];
+    if (rest.length === 0) {
+      if (baseEl === undefined) { if (seg < arr.length) arr.splice(seg, 1); }
+      else arr[seg] = cloneJson(baseEl);
+    } else if (seg < arr.length) {
+      arr[seg] = revertPath(arr[seg], baseEl, rest);
+    }
+    return arr;
+  }
+
+  const key = seg as string;
+  const out: AnyObj = isPlainObjectValue(node) ? { ...node } : {};
+  const baseObj: AnyObj = isPlainObjectValue(baseNode) ? baseNode : {};
+  const baseChild = baseObj[key];
+  if (rest.length === 0) {
+    if (baseChild === undefined) delete out[key];
+    else out[key] = cloneJson(baseChild);
+  } else {
+    out[key] = revertPath(out[key], baseChild, rest);
+  }
+  return out;
+}
+
+/** 三方合并，并在合并前把被丢弃的差异条目回退到基线值 */
+export function mergeCloudSnapshotsWithDiscards(
+  base: string | null,
+  local: string,
+  cloud: string,
+  discards: DiffDiscard[],
+): AnyObj | null {
+  if (!base) {
+    // 无基线（首次同步）没有可比的三方基准：直接以云端为准
+    try {
+      const c = JSON.parse(cloud);
+      return isPlainObjectValue(c) ? c : null;
+    } catch { return null; }
+  }
+  let b: unknown, l: unknown, c: unknown;
+  try {
+    b = JSON.parse(base);
+    l = JSON.parse(local);
+    c = JSON.parse(cloud);
+  } catch { return null; }
+
+  for (const d of discards) {
+    for (const p of d.paths) {
+      if (d.side === 'local') l = revertPath(l, b, p);
+      else c = revertPath(c, b, p);
+    }
+  }
+
+  const merged = mergeThreeWayValue(b, l, c);
+  return isPlainObjectValue(merged) ? merged : null;
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calcPositionFromTrades } from '../realizedPnl';
-import { mergeStockFromCloud, mergeCloudStocks, buildUploadStocks, stripStockPriceCache, diffFinancialsSnapshots, collectStockNamesFromSnapshot } from '../stockSync';
+import { mergeStockFromCloud, mergeCloudStocks, buildUploadStocks, stripStockPriceCache, diffFinancialsSnapshots, collectStockNamesFromSnapshot, mergeCloudSnapshots, diffStockCloudSnapshots, mergeCloudSnapshotsWithDiscards } from '../stockSync';
 import { mkTrade as t, mkStock } from './test-utils';
 
 // ---- 持仓 calcPositionFromTrades ----
@@ -357,5 +357,114 @@ describe('collectStockNamesFromSnapshot', () => {
       '600519.SH': '贵州茅台',
     });
     expect(collectStockNamesFromSnapshot(null)).toEqual({});
+  });
+});
+
+describe('mergeCloudSnapshots（下载前差异对比的三方合并）', () => {
+  const snap = (stocks: unknown[], stockSettings: Record<string, unknown> = {}) =>
+    JSON.stringify({ stocks, stockSettings });
+
+  it('只有一侧改动取改动侧；两侧同字段冲突以本地为准', () => {
+    const base = snap([{ id: 'a', name: '旧A', tag: 'x' }, { id: 'b', name: '旧B' }], { memo: 'm0' });
+    const local = snap([{ id: 'a', name: '本地A', tag: 'x' }, { id: 'b', name: '旧B' }], { memo: 'm0', foo: 1 });
+    const cloud = snap([{ id: 'a', name: '云端A', tag: 'x' }, { id: 'b', name: '云端B' }], { memo: 'm云' });
+    const merged = mergeCloudSnapshots(base, local, cloud)!;
+    const stocks = merged.stocks as Array<Record<string, unknown>>;
+    expect(stocks.find(s => s.id === 'a')!.name).toBe('本地A'); // 两边都改 → 本地优先
+    expect(stocks.find(s => s.id === 'b')!.name).toBe('云端B'); // 本地未改 → 采用云端
+    const settings = merged.stockSettings as Record<string, unknown>;
+    expect(settings.memo).toBe('m云');  // 本地未改 → 采用云端
+    expect(settings.foo).toBe(1);       // 本地新增字段保留
+  });
+
+  it('按 id 匹配：本地新增保留、云端删除生效', () => {
+    const base = snap([{ id: 'a', price: 1 }, { id: 'b', price: 2 }]);
+    const local = snap([{ id: 'a', price: 1 }, { id: 'b', price: 2 }, { id: 'c', price: 3 }]);
+    const cloud = snap([{ id: 'a', price: 1 }]);
+    const merged = mergeCloudSnapshots(base, local, cloud)!;
+    const ids = (merged.stocks as Array<{ id: string }>).map(s => s.id);
+    expect(ids).toEqual(['a', 'c']); // b 云端删除且本地未改 → 删除生效；c 仅本地新增 → 保留
+  });
+
+  it('无基线时直接以云端为准；无法解析返回 null', () => {
+    const cloud = snap([{ id: 'a', price: 9 }]);
+    expect((mergeCloudSnapshots(null, snap([{ id: 'a', price: 1 }]), cloud)!.stocks as Array<{ price: number }>)[0].price).toBe(9);
+    expect(mergeCloudSnapshots('{bad', '{}', '{}')).toBeNull();
+  });
+});
+describe('逐条丢弃（差异定位 + 回退到基线）', () => {
+  const mkSnap = (stocks: unknown[]) => JSON.stringify({ stocks, stockSettings: {} });
+  const stock = (trades: unknown[]) => ({ id: 's1', code: '000858.SZ', name: '五粮液', stockTrades: trades });
+  const trade = (id: string, price: number) => ({ id, side: 'sell', price, shares: 100, status: 'pending' });
+
+  it('实体内新增交易记录：差异带可回退的数据定位', () => {
+    const base = mkSnap([stock([])]);
+    const local = mkSnap([stock([trade('t1', 74)])]);
+    const items = diffStockCloudSnapshots(base, local)!;
+    expect(items).toHaveLength(1);
+    expect(items[0].text).toContain('五粮液');
+    expect(items[0].children![0].text).toContain('新增交易记录');
+    expect(items[0].children![0].paths).toEqual([['stocks', { id: 's1' }, 'stockTrades', { id: 't1' }]]);
+    expect(items[0].children![0].unit).toBe(true); // 整条交易记录是可丢弃单元
+  });
+
+  it('丢弃本地/云端各自新增的交易 → 两边都不进入合并结果', () => {
+    const base = mkSnap([stock([])]);
+    const local = mkSnap([stock([trade('t1', 74)])]);
+    const cloud = mkSnap([stock([trade('t2', 80)])]);
+    const localItems = diffStockCloudSnapshots(base, local)!;
+    const cloudItems = diffStockCloudSnapshots(base, cloud)!;
+    const merged = mergeCloudSnapshotsWithDiscards(base, local, cloud, [
+      { side: 'local', paths: localItems[0].children![0].paths! },
+      { side: 'cloud', paths: cloudItems[0].children![0].paths! },
+    ])!;
+    expect((merged.stocks as Array<{ stockTrades: unknown[] }>)[0].stockTrades).toEqual([]);
+  });
+
+  it('只丢弃本地新增的那条：云端新增仍然保留', () => {
+    const base = mkSnap([stock([])]);
+    const local = mkSnap([stock([trade('t1', 74)])]);
+    const cloud = mkSnap([stock([trade('t2', 80)])]);
+    const localItems = diffStockCloudSnapshots(base, local)!;
+    const merged = mergeCloudSnapshotsWithDiscards(base, local, cloud, [
+      { side: 'local', paths: localItems[0].children![0].paths! },
+    ])!;
+    const trades = (merged.stocks as Array<{ stockTrades: Array<{ id: string }> }>)[0].stockTrades;
+    expect(trades.map(t => t.id)).toEqual(['t2']);
+  });
+
+  it('丢弃本地对字段的修改 → 该字段回到基线值', () => {
+    const base = mkSnap([stock([trade('t1', 74)])]);
+    const local = mkSnap([stock([trade('t1', 75)])]);
+    const items = diffStockCloudSnapshots(base, local)!;
+    const tradeItem = items[0].children![0];
+    expect(tradeItem.text).toContain('更新');
+    // 一条挂单的更新整体是一个可丢弃单元，内部细节字段不是
+    expect(tradeItem.unit).toBe(true);
+    const child = tradeItem.children!.find(c => c.text.includes('点位'))!;
+    expect(child.unit).toBeFalsy();
+    expect(child.paths).toEqual([['stocks', { id: 's1' }, 'stockTrades', { id: 't1' }, 'price']]);
+    const merged = mergeCloudSnapshotsWithDiscards(base, local, base, [{ side: 'local', paths: child.paths! }])!;
+    expect((merged.stocks as Array<{ stockTrades: Array<{ price: number }> }>)[0].stockTrades[0].price).toBe(74);
+  });
+
+  it('丢弃本地新增的整只股票 → 该股票不进入合并结果', () => {
+    const base = mkSnap([]);
+    const local = mkSnap([{ id: 's9', code: '600000.SH', name: '浦发' }]);
+    const cloud = mkSnap([]);
+    const items = diffStockCloudSnapshots(base, local)!;
+    expect(items[0].paths).toEqual([['stocks', { id: 's9' }]]);
+    const merged = mergeCloudSnapshotsWithDiscards(base, local, cloud, [{ side: 'local', paths: items[0].paths! }])!;
+    expect(merged.stocks).toEqual([]);
+  });
+
+  it('标量数组：丢弃"本地新增某列"后该值不再出现', () => {
+    const base = JSON.stringify({ stocks: [], stockSettings: { visibleColumns: ['a', 'b'] } });
+    const local = JSON.stringify({ stocks: [], stockSettings: { visibleColumns: ['a', 'b', 'c'] } });
+    const items = diffStockCloudSnapshots(base, local)!;
+    const item = items.find(i => i.text.includes('新增'))!;
+    expect(item.paths).toEqual([['stockSettings', 'visibleColumns', { value: 'c' }]]);
+    const merged = mergeCloudSnapshotsWithDiscards(base, local, base, [{ side: 'local', paths: item.paths! }])!;
+    expect((merged.stockSettings as { visibleColumns: string[] }).visibleColumns).toEqual(['a', 'b']);
   });
 });

@@ -1,6 +1,6 @@
 
 import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
-import { RefreshCcw, BrainCircuit, Wallet, History, TrendingUp, TrendingDown, CheckCircle2, Download, Upload, FileJson, CloudUpload, CloudDownload, Settings, ArrowRight, ChevronDown, Plus, SquarePlus, Minus, X, AlertTriangle, Zap, Activity, BarChart3, Receipt, Percent, LayoutGrid, RefreshCw, Eye, EyeOff, Tags, FileText, Sheet, NotepadText } from 'lucide-react';
+import { RefreshCcw, BrainCircuit, Wallet, History, TrendingUp, TrendingDown, CheckCircle2, Download, Upload, FileJson, CloudUpload, CloudDownload, Settings, ArrowRight, ChevronDown, Plus, SquarePlus, Minus, X, AlertTriangle, Zap, Activity, BarChart3, Receipt, Percent, LayoutGrid, RefreshCw, Eye, EyeOff, Tags, FileText, Sheet, NotepadText, RotateCcw } from 'lucide-react';
 import { InputGroup } from './components/InputGroup';
 import { CostChart } from './components/CostChart';
 import { TradeList } from './components/TradeList';
@@ -18,12 +18,44 @@ import { clearAllCache } from './services/bollService';
 import { clearCacheRecord } from './services/cacheService';
 import { fetchLondonGoldUsdPerOz } from './services/londonGoldService';
 import { calcPositionFromTrades } from './services/realizedPnl';
-import { mergeCloudStocks, buildUploadStocks, stripStockPriceCache, splitFinancialsFromStocks, resolveMemoUpdatedAt, diffStockCloudSnapshots, diffGoldSnapshots, buildGoldFileFingerprint, buildStocksFileFingerprint, buildFinancialsFileFingerprint, diffFinancialsSnapshots, collectStockNamesFromSnapshot, normalizeFingerprint } from './services/stockSync';
-import type { CloudDiffItem } from './services/stockSync';
+import { mergeCloudStocks, buildUploadStocks, stripStockPriceCache, splitFinancialsFromStocks, resolveMemoUpdatedAt, diffStockCloudSnapshots, diffGoldSnapshots, buildGoldFileFingerprint, buildStocksFileFingerprint, buildFinancialsFileFingerprint, diffFinancialsSnapshots, collectStockNamesFromSnapshot, normalizeFingerprint, mergeCloudSnapshotsWithDiscards, joinFinancialsToStocks } from './services/stockSync';
+import type { CloudDiffItem, StocksFileStock, FinancialsIndex, DiffPathSeg, DiffDiscard } from './services/stockSync';
 import { HoldingState, OrderState, SimulationResult, AIAnalysisState, TradeRecord, OrderType, GithubConfig, AppSettings, StockEntry, StockSettings, BacktestStrategyPreset, DEFAULT_TAG_PARAMS } from './types';
 import { safeSetItem, freeCacheSpace } from './services/storageSafe';
 
 const APP_VERSION = 'v2.18.255';
+
+// 确认浮窗里「一个云端文件」的对比行：
+//   items      = 本地 vs 基线（上传时就是要上传的改动）
+//   cloudItems = 云端 vs 基线（仅下载差异对比时）
+interface CloudFileRow {
+  file: CloudFileName;
+  label: string;
+  dirty: boolean;
+  cloudDirty: boolean;
+  firstTime: boolean;
+  items: CloudDiffItem[] | null;
+  cloudItems: CloudDiffItem[] | null;
+}
+
+// 下载前差异对比的结果：只读取云端快照用于对比，不改动本地数据
+interface CloudDownloadDiff {
+  rows: CloudFileRow[];
+  /** 云端三文件的指纹（与上传侧同一构造口径），合并后用作新基线 */
+  cloudFingerprints: Partial<Record<CloudFileName, string>>;
+}
+
+// 被点掉（丢弃）的一条差异：按数据定位指回原始快照位置
+interface DiffDiscardEntry {
+  side: 'local' | 'cloud';
+  file: CloudFileName;
+  paths: DiffPathSeg[][];
+}
+
+// 一条差异的稳定标识（同一位置的两条差异视为同一条）
+function diffDiscardKey(side: 'local' | 'cloud', file: CloudFileName, paths: DiffPathSeg[][]): string {
+  return `${side}|${file}|${JSON.stringify(paths)}`;
+}
 
 // 上传文件大小的展示格式（UTF-8 字节数 → B/KB/MB）
 function formatByteSize(bytes: number): string {
@@ -459,6 +491,11 @@ export default function App() {
   const [cloudConfirm, setCloudConfirm] = useState<'upload' | 'download' | null>(null);
   // 本次将上传的「每个文件」大小（UTF-8 字节数）；null = 未计算/非上传场景
   const [cloudFileSizes, setCloudFileSizes] = useState<Partial<Record<CloudFileName, number>> | null>(null);
+  // 下载前「差异对比」结果：云端快照与本页文件相对基线的差异（不落地、不覆盖本地）
+  const [cloudDownloadDiff, setCloudDownloadDiff] = useState<CloudDownloadDiff | null>(null);
+  // 差异面板里被点掉（丢弃）的条目：默认全部保留，点删除后该条回退到基线值
+  const [diffDiscards, setDiffDiscards] = useState<DiffDiscardEntry[]>([]);
+  const [isDiffLoading, setIsDiffLoading] = useState(false);
 
   // 股息页同步确认浮窗的智能定位：记录被点击的按钮，箭头始终指向它
   const stockActionWrapperRef = useRef<HTMLDivElement>(null);
@@ -498,6 +535,8 @@ export default function App() {
     cloudConfirmPinnedRef.current = false;
     setCloudConfirm(null);
     setCloudFileSizes(null);
+    setCloudDownloadDiff(null);
+    setDiffDiscards([]);
   };
 
   // 统一计算弹窗在视口中的位置（position: fixed，坐标即视口坐标，与 wrapper 的相对定位无关，
@@ -727,13 +766,12 @@ export default function App() {
 
   // financials.json 的差异明细：按「股票 → 年份区间 → 变化项」转成 CloudDiffItem，
   // 区分新增/删除/更新；连续年份且变化项相同的合并成 1999-2008 这样的区间。
-  const financialsDiffItems = useMemo<CloudDiffItem[] | null>(() => {
-    if (cloudFileBaselines.financials === null) return null;
-    if (cloudFileBaselines.financials === financialsFileFingerprint) return [];
-    const d = diffFinancialsSnapshots(cloudFileBaselines.financials, financialsFileFingerprint);
+  // 抽成函数以便「下载前差异对比」用同一套渲染口径对比云端快照（namesSource 用于云端股票名称）。
+  const buildFinancialsDiffItems = useCallback((currentFingerprint: string, namesSource?: Record<string, string>): CloudDiffItem[] => {
+    const d = diffFinancialsSnapshots(cloudFileBaselines.financials, currentFingerprint);
     if (!d || d.stocks.length === 0) return [];
     // 分红文件不含股票名称：优先取当前本地股票，取不到（如股票已被删除）再回退到上次同步的股票基线
-    const names: Record<string, string> = {
+    const names: Record<string, string> = namesSource ?? {
       ...collectStockNamesFromSnapshot(cloudFileBaselines.stocks),
       ...Object.fromEntries(
         stocks
@@ -746,20 +784,36 @@ export default function App() {
       return name && name !== code ? `${name}(${code})` : code;
     };
     const FIELD_LABELS: Record<string, string> = { dividend: '每股派息', dividendTotal: '分红总额', netProfit: '归母净利润' };
+    const FIELD_KEYS: Record<string, string> = { dividend: 'dividendByYear', dividendTotal: 'dividendTotalByYear', netProfit: 'parentNetProfitByYear' };
     const KIND_LABELS: Record<string, string> = { add: '新增', remove: '删除', change: '更新' };
-    // 年份区间全部展示（不做折叠），弹窗内部可滚动
+    // 年份区间全部展示（不做折叠），弹窗内部可滚动；每段年份都带上可回退的数据定位
     return d.stocks.map((st) => {
-      const lines = st.groups.map((g) => {
+      const children: CloudDiffItem[] = st.groups.map((g) => {
         const range = g.startYear === g.endYear ? `${g.startYear}` : `${g.startYear}-${g.endYear}`;
         // 年份段的类型与股票整体类型一致时省略前缀，避免「删除」下面每行再写一遍删除
         const kindPrefix = g.kind !== st.kind ? `${KIND_LABELS[g.kind]} ` : '';
-        return `  - ${kindPrefix}${range} 年：${g.fields.map(f => FIELD_LABELS[f]).join('、')}`;
+        const paths: DiffPathSeg[][] = [];
+        for (let y = g.startYear; y <= g.endYear; y++) {
+          for (const f of g.fields) paths.push(['financials', st.code, FIELD_KEYS[f], String(y)]);
+        }
+        return {
+          kind: g.kind,
+          unit: true,
+          text: `${kindPrefix}${range} 年：${g.fields.map(f => FIELD_LABELS[f]).join('、')}`,
+          paths,
+        };
       });
       // 公告链接不按年份归类，单独一行
-      if (st.linkChanged) lines.push('  - 公告链接：更新');
-      return { kind: st.kind, text: `${KIND_LABELS[st.kind]}「${stockLabel(st.code)}」\n${lines.join('\n')}` };
+      if (st.linkChanged) children.push({ kind: 'change', unit: true, text: '公告链接：更新', paths: [['financials', st.code, 'link']] });
+      return { kind: st.kind, unit: true, text: `${KIND_LABELS[st.kind]}「${stockLabel(st.code)}」`, paths: [['financials', st.code]], children };
     });
-  }, [cloudFileBaselines.financials, cloudFileBaselines.stocks, financialsFileFingerprint, stocks]);
+  }, [cloudFileBaselines.financials, cloudFileBaselines.stocks, stocks]);
+
+  const financialsDiffItems = useMemo<CloudDiffItem[] | null>(() => {
+    if (cloudFileBaselines.financials === null) return null;
+    if (cloudFileBaselines.financials === financialsFileFingerprint) return [];
+    return buildFinancialsDiffItems(financialsFileFingerprint);
+  }, [cloudFileBaselines.financials, financialsFileFingerprint, buildFinancialsDiffItems]);
 
   // 当前各文件是否脏（供体积估算与按文件上传共用）
   const cloudDirtyByFile = useMemo<Record<CloudFileName, boolean>>(() => ({
@@ -770,13 +824,12 @@ export default function App() {
 
   // 确认上传浮窗按文件展示差异：只展示「当前页」归属的文件（铁律：本页看不到、也碰不到对方文件）。
   // 黄金页 → 黄金；股息（股票）页 → 股票 + 分红。
-  interface CloudFileRow { file: CloudFileName; label: string; dirty: boolean; firstTime: boolean; items: CloudDiffItem[] | null; }
   const cloudFileRows = useMemo<CloudFileRow[]>(() => (
     currentPage === 'gold'
-      ? [{ file: CLOUD_GOLD_FILENAME, label: '黄金', dirty: goldFileDirty, firstTime: cloudFileBaselines.gold === null, items: goldFileDiffItems }]
+      ? [{ file: CLOUD_GOLD_FILENAME, label: '黄金', dirty: goldFileDirty, cloudDirty: false, firstTime: cloudFileBaselines.gold === null, items: goldFileDiffItems, cloudItems: null }]
       : [
-          { file: CLOUD_STOCKS_FILENAME, label: '股票', dirty: stocksFileDirty, firstTime: cloudFileBaselines.stocks === null, items: stocksFileDiffItems },
-          { file: CLOUD_FINANCIALS_FILENAME, label: '分红', dirty: financialsFileDirty, firstTime: cloudFileBaselines.financials === null, items: financialsDiffItems },
+          { file: CLOUD_STOCKS_FILENAME, label: '股票', dirty: stocksFileDirty, cloudDirty: false, firstTime: cloudFileBaselines.stocks === null, items: stocksFileDiffItems, cloudItems: null },
+          { file: CLOUD_FINANCIALS_FILENAME, label: '分红', dirty: financialsFileDirty, cloudDirty: false, firstTime: cloudFileBaselines.financials === null, items: financialsDiffItems, cloudItems: null },
         ]
   ), [currentPage, goldFileDirty, stocksFileDirty, financialsFileDirty, cloudFileBaselines.gold, cloudFileBaselines.stocks, cloudFileBaselines.financials, goldFileDiffItems, stocksFileDiffItems, financialsDiffItems]);
 
@@ -1175,6 +1228,8 @@ export default function App() {
         return;
     }
     setCloudFileSizes(null);
+    setCloudDownloadDiff(null);
+    setDiffDiscards([]);
     setCloudConfirm(action);
   };
 
@@ -1491,6 +1546,172 @@ export default function App() {
     }
   };
 
+  // 下载前「差异对比」：只读取云端快照用于对比，不落地、不覆盖本地。
+  // 对比基准与上传保持一致（上次成功同步的基线），因此看到的就是「云端相对基线改了什么」。
+  const handleDownloadDiff = async () => {
+    if (isDiffLoading || isDownloading || isSyncing) return;
+    setIsDiffLoading(true);
+    try {
+      const result = await loadFromGist(githubConfig.token, githubConfig.gistId);
+      if (!result) { alert('未能读取云端数据'); return; }
+      const cloudStocks = result.stocks || [];
+      const cloudGoldFp = buildGoldFileFingerprint({ trades: result.trades || [], settings: (result.settings || {}) as Record<string, unknown> });
+      const cloudStocksFp = buildStocksFileFingerprint({
+        stocks: cloudStocks,
+        stockSettings: result.stockSettings,
+        backtestStrategyPresets: result.backtestStrategyPresets || [],
+      });
+      const cloudFinancialsFp = buildFinancialsFileFingerprint(cloudStocks);
+      // 分红差异里的股票名称：云端名称优先，回落本地名称（云端已无该股票时仍能显示名字）
+      const cloudFinancialNames: Record<string, string> = {
+        ...Object.fromEntries(
+          stocks.filter(s => s.nickname || s.name).map(s => [s.code, (s.nickname || s.name) as string]),
+        ),
+        ...collectStockNamesFromSnapshot(cloudStocksFp),
+      };
+      const makeRow = (
+        file: CloudFileName,
+        label: string,
+        baseline: string | null,
+        localFp: string,
+        localItems: CloudDiffItem[] | null,
+        cloudFp: string,
+        buildCloudItems: () => CloudDiffItem[],
+      ): CloudFileRow => ({
+        file,
+        label,
+        dirty: baseline === null || baseline !== localFp,
+        cloudDirty: baseline !== null && baseline !== cloudFp,
+        firstTime: baseline === null,
+        items: localItems,
+        cloudItems: baseline !== null ? buildCloudItems() : null,
+      });
+      const rows = currentPage === 'gold'
+        ? [makeRow(
+            CLOUD_GOLD_FILENAME, '黄金', cloudFileBaselines.gold,
+            goldFileFingerprint, goldFileDiffItems,
+            cloudGoldFp, () => diffGoldSnapshots(cloudFileBaselines.gold, cloudGoldFp) || [],
+          )]
+        : [
+            makeRow(
+              CLOUD_STOCKS_FILENAME, '股票', cloudFileBaselines.stocks,
+              stocksFileFingerprint, stocksFileDiffItems,
+              cloudStocksFp, () => diffStockCloudSnapshots(cloudFileBaselines.stocks, cloudStocksFp) || [],
+            ),
+            makeRow(
+              CLOUD_FINANCIALS_FILENAME, '分红', cloudFileBaselines.financials,
+              financialsFileFingerprint, financialsDiffItems,
+              cloudFinancialsFp, () => buildFinancialsDiffItems(cloudFinancialsFp, cloudFinancialNames),
+            ),
+          ];
+      // 差异面板比确认面板更高更宽：重新按新尺寸定位，避免超出视口
+      snapPopoverToAnchor(320, 300);
+      setDiffDiscards([]);
+      setCloudDownloadDiff({
+        rows,
+        cloudFingerprints: {
+          [CLOUD_GOLD_FILENAME]: cloudGoldFp,
+          [CLOUD_STOCKS_FILENAME]: cloudStocksFp,
+          [CLOUD_FINANCIALS_FILENAME]: cloudFinancialsFp,
+        },
+      });
+    } catch (error) {
+      alert((error as Error).message);
+    } finally {
+      setIsDiffLoading(false);
+    }
+  };
+
+  // 「覆盖本地」：把面板里看到的内容（云端改动 + 本地改动，去掉被点掉的条目）写回本地，
+  // 并把写回后的结果作为新的基线 —— 于是面板上没有丢弃的部分都成为"已同步"状态。
+  const handleApplyDownloadDiff = () => {
+    const diff = cloudDownloadDiff;
+    if (!diff) return;
+    cloudConfirmPinnedRef.current = false;
+    setCloudConfirm(null);
+    setCloudFileSizes(null);
+    setCloudDownloadDiff(null);
+    setDiffDiscards([]);
+
+    const discardsFor = (file: CloudFileName): DiffDiscard[] =>
+      diffDiscards.filter(d => d.file === file).map(d => ({ side: d.side, paths: d.paths }));
+
+    if (currentPage === 'gold') {
+      const cloudFp = diff.cloudFingerprints[CLOUD_GOLD_FILENAME];
+      if (!cloudFp) return;
+      const merged = mergeCloudSnapshotsWithDiscards(
+        cloudFileBaselines.gold, goldFileFingerprint, cloudFp, discardsFor(CLOUD_GOLD_FILENAME),
+      );
+      if (!merged) { alert('云端数据无法解析'); return; }
+      const mergedTrades = Array.isArray(merged.trades) ? merged.trades as TradeRecord[] : [];
+      setTrades(mergedTrades);
+      if (merged.settings && typeof merged.settings === 'object') {
+        const ms = merged.settings as Partial<AppSettings>;
+        setAppSettings(prev => ({ ...prev, ...ms }));
+      }
+      // 结果即新基线（被丢弃的条目已回退到旧基线值）
+      setCloudFileBaselines(prev => ({
+        ...prev,
+        gold: buildGoldFileFingerprint({ trades: mergedTrades, settings: (merged.settings || {}) as Record<string, unknown> }),
+      }));
+    } else {
+      const stocksFp = diff.cloudFingerprints[CLOUD_STOCKS_FILENAME];
+      const finFp = diff.cloudFingerprints[CLOUD_FINANCIALS_FILENAME];
+      if (!stocksFp || !finFp) return;
+      const mergedStocksTree = mergeCloudSnapshotsWithDiscards(
+        cloudFileBaselines.stocks, stocksFileFingerprint, stocksFp, discardsFor(CLOUD_STOCKS_FILENAME),
+      );
+      const mergedFinTree = mergeCloudSnapshotsWithDiscards(
+        cloudFileBaselines.financials, financialsFileFingerprint, finFp, discardsFor(CLOUD_FINANCIALS_FILENAME),
+      );
+      if (!mergedStocksTree || !mergedFinTree) { alert('云端数据无法解析'); return; }
+
+      const core = (Array.isArray(mergedStocksTree.stocks) ? mergedStocksTree.stocks : []) as StocksFileStock[];
+      const financials = (mergedFinTree.financials || {}) as FinancialsIndex;
+      // 财务三表合回股票后，仍用「云端优先 + 保留本地价格缓存/流水」的既有落地逻辑
+      const cloudMerged = mergeCloudStocks(joinFinancialsToStocks(core, financials), stocks);
+      setStocks(cloudMerged.mergedStocks);
+      ledgerRef.current = cloudMerged.newLedger;
+      setLedgerMap(cloudMerged.newLedger);
+      saveLedgerToStore(cloudMerged.newLedger);
+
+      const ms = mergedStocksTree.stockSettings as Partial<StockSettings> | undefined;
+      const mergedSettings = ms
+        ? ({
+            ...ms,
+            maxWidth: stockSettings?.maxWidth ?? ms.maxWidth,
+            sortMode: stockSettings?.sortMode ?? ms.sortMode,
+            tagParams: ms.tagParams || DEFAULT_TAG_PARAMS,
+          } as StockSettings)
+        : stockSettings;
+      if (ms) {
+        setStockSettings(mergedSettings);
+        localStorage.setItem('stock_dividend_settings', JSON.stringify(mergedSettings));
+        setMemoBaseline(mergedSettings.memo || '');
+        setMemoUpdatedAtBaseline(mergedSettings.memoUpdatedAt ?? 0);
+      }
+      const presets = Array.isArray(mergedStocksTree.backtestStrategyPresets)
+        ? mergedStocksTree.backtestStrategyPresets as BacktestStrategyPreset[]
+        : presetsFromStorage();
+      if (Array.isArray(mergedStocksTree.backtestStrategyPresets)) {
+        localStorage.setItem('bt_strategy_presets', JSON.stringify(presets));
+        bumpBacktestPresets();
+      }
+      // 写回后的结果即新基线：股票/分红两文件都按落地后的内容重新计算指纹
+      setCloudFileBaselines(prev => ({
+        ...prev,
+        stocks: buildStocksFileFingerprint({
+          stocks: cloudMerged.mergedStocks,
+          stockSettings: mergedSettings,
+          backtestStrategyPresets: presets,
+        }),
+        financials: buildFinancialsFileFingerprint(cloudMerged.mergedStocks),
+      }));
+    }
+    setDownloadSuccess(true);
+    setTimeout(() => setDownloadSuccess(false), 2000);
+  };
+
   // 云端上传/下载确认浮窗支持键盘操作：Enter 执行「确定」，ESC 执行「取消」
   useEffect(() => {
     if (!cloudConfirm) return;
@@ -1504,6 +1725,8 @@ export default function App() {
         closeCloudConfirm();
       } else if (e.key === 'Enter') {
         if (isSyncing || isDownloading) return; // 同步进行中不重复触发
+        // 下载的差异面板上有「合并/抛弃」两个不同后果的按钮，Enter 不代用户做选择
+        if (cloudConfirm === 'download' && cloudDownloadDiff) return;
         e.preventDefault();
         const action = cloudConfirm === 'upload' ? handleCloudUpload : handleCloudDownload;
         action();
@@ -1511,7 +1734,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cloudConfirm, currentPage, isSyncing, isDownloading]);
+  }, [cloudConfirm, currentPage, isSyncing, isDownloading, cloudDownloadDiff]);
 
   // --- Data Persistence Handlers ---
 
@@ -1923,7 +2146,83 @@ export default function App() {
 
   // 云端上传/下载确认浮窗（黄金页与股息页完全共用同一套交互）：
   // 跟随触发按钮定位、上传展示本页文件的差异与体积、标题两侧隐藏下载、Enter/ESC、点外部关闭。
-  const renderCloudConfirmPopover = () => cloudConfirm && (
+  const renderCloudConfirmPopover = () => {
+    if (!cloudConfirm) return null;
+    // 下载侧的差异对比结果（点击「差异对比」后才有）
+    const downloadDiff = cloudConfirm === 'download' ? cloudDownloadDiff : null;
+    // 上传 → 本地 vs 基线；下载 → 云端/本地 vs 基线。只展示有变更的文件
+    const diffRows = (cloudConfirm === 'upload' ? cloudFileRows : downloadDiff?.rows ?? [])
+      .filter((row) => row.dirty || row.cloudDirty);
+
+    const isDiscarded = (side: 'local' | 'cloud', file: CloudFileName, paths?: DiffPathSeg[][]) =>
+      !!paths && diffDiscards.some(d => diffDiscardKey(d.side, d.file, d.paths) === diffDiscardKey(side, file, paths));
+
+    const isDiffEmpty = (row: CloudFileRow) => (row.items?.length ?? 0) + (row.cloudItems?.length ?? 0) === 0;
+
+    const toggleDiscard = (side: 'local' | 'cloud', file: CloudFileName, paths: DiffPathSeg[][]) => {
+      const key = diffDiscardKey(side, file, paths);
+      setDiffDiscards(prev => prev.some(d => diffDiscardKey(d.side, d.file, d.paths) === key)
+        ? prev.filter(d => diffDiscardKey(d.side, d.file, d.paths) !== key)
+        : [...prev, { side, file, paths }]);
+    };
+
+    // 渲染一条差异（子条目递归展开）；本地来源用挂单黄 + 「本地」标签，云端来源保持默认样式。
+    // 只有"整条记录"级别的条目（unit）可丢弃，实体内部的细节字段不单独丢弃；
+    // 若子条目本身已是记录级（如某只股票下的多条交易记录），则父条目不再提供整块丢弃。
+    const renderDiffItems = (
+      items: CloudDiffItem[],
+      side: 'local' | 'cloud',
+      file: CloudFileName,
+      opts: { tagLocal: boolean; allowDiscard: boolean },
+      depth = 0,
+      muted = false,
+    ): React.ReactNode => {
+      const isLocal = side === 'local';
+      return items.map((d, i) => {
+        const children = d.children ?? [];
+        const keptChildren = children.filter(c => !isDiscarded(side, file, c.paths));
+        // 子条目全部被丢弃 → 整条（如"更新「五粮液」"）也不再展示
+        if (children.length > 0 && keptChildren.length === 0) return null;
+        const discarded = isDiscarded(side, file, d.paths);
+        const dimmed = discarded || muted;
+        const canDiscard = opts.allowDiscard && isLocal && !!d.unit && !!d.paths
+          && !children.some(c => c.unit);
+        const tone = dimmed
+          ? 'text-app-subtext line-through opacity-40'
+          : isLocal && opts.tagLocal
+            ? (depth === 0 ? 'text-brand-softYellow font-semibold' : 'text-brand-softYellow')
+            : depth > 0
+              ? 'text-app-rowtext'
+              : 'text-app-text font-semibold';
+        return (
+          <div key={`${depth}-${i}`}>
+            <div className={`flex items-start gap-1 ${depth > 0 ? 'pl-4' : 'pl-2.5'} py-[3px]`}>
+              {depth > 0
+                ? <span className="mt-[6px] w-[3px] h-[3px] rounded-full shrink-0 bg-app-subtext opacity-50"></span>
+                : <span className={`mt-[5px] w-[5px] h-[5px] rounded-full shrink-0 ${d.kind === 'add' ? 'bg-brand-green' : d.kind === 'remove' ? 'bg-brand-red' : 'bg-indigo-400'}`}></span>}
+              <div className={`flex-1 min-w-0 text-[10px] leading-relaxed break-words [overflow-wrap:anywhere] ${tone}`}>
+                {d.text}
+              </div>
+              {depth === 0 && isLocal && opts.tagLocal && (
+                <span className="shrink-0 mt-[1px] text-[9px] leading-[14px] px-1 rounded bg-[var(--soft-yellow-bg)] text-brand-softYellow border border-[var(--soft-yellow-border)]">本地</span>
+              )}
+              {canDiscard && (
+                <button
+                  type="button"
+                  onClick={() => toggleDiscard(side, file, d.paths!)}
+                  className={`shrink-0 mt-[1px] transition-colors ${discarded ? 'text-app-subtext hover:text-brand-green' : 'text-app-subtext hover:text-brand-red'}`}
+                  title={discarded ? '恢复这一条' : '丢弃这一条（按旧基线回退）'}
+                >
+                  {discarded ? <RotateCcw size={10} /> : <X size={10} />}
+                </button>
+              )}
+            </div>
+            {children.length > 0 && renderDiffItems(children, side, file, opts, depth + 1, dimmed)}
+          </div>
+        );
+      });
+    };
+    return (
     <div
       ref={stockActionPopRef}
       className="fixed z-[100] pointer-events-none"
@@ -1935,7 +2234,7 @@ export default function App() {
           ref={cloudConfirmRef}
           onMouseEnter={cancelHoverClose}
           onMouseLeave={scheduleHoverClose}
-          className={`bg-app-card border border-app-border shadow-[0_8px_30px_rgba(0,0,0,0.5)] rounded-xl p-3 flex flex-col items-center text-center pointer-events-auto ${cloudConfirm === 'upload' ? 'w-[320px] max-w-full' : 'w-[200px] max-w-full'}`}>
+          className={`bg-app-card border border-app-border shadow-[0_8px_30px_rgba(0,0,0,0.5)] rounded-xl p-3 flex flex-col items-center text-center pointer-events-auto ${cloudConfirm === 'upload' || downloadDiff ? 'w-[320px] max-w-full' : 'w-[200px] max-w-full'}`}>
           {/* 标题行：警告图标 + 标题，同一行、同一字号 */}
           <div className="relative w-full flex items-center justify-center gap-1.5 mb-2 whitespace-nowrap">
             <AlertTriangle size={14} className="text-indigo-400 shrink-0" />
@@ -1975,65 +2274,105 @@ export default function App() {
               </div>
             )}
           </div>
-          {cloudConfirm === 'download' && (
+          {cloudConfirm === 'download' && !downloadDiff && (
             <p className="text-[10px] text-app-subtext mb-2 leading-tight whitespace-nowrap">将覆盖本地交易记录</p>
           )}
-          {/* 上传前按文件展示与上次同步基线的差异；只展示有变更（含首次上传）的文件，无变更的文件不展示 */}
-          {cloudConfirm === 'upload' && (
+          {downloadDiff && (
+            <p className="text-[10px] text-app-subtext mb-2 leading-tight">云端改动默认保留；黄色为本地的改动。行尾 × 可丢弃该条</p>
+          )}
+          {/* 差异明细：上传 = 本地 vs 基线；下载 = 云端 vs 基线（同一套渲染） */}
+          {(cloudConfirm === 'upload' || downloadDiff) && (
             <div className="w-full max-h-[240px] overflow-y-auto custom-scrollbar text-left mb-2 border border-app-border rounded-lg bg-app-input divide-y divide-app-border">
-              {cloudFileRows.filter((row) => row.dirty).map((row) => (
+              {diffRows.length === 0 ? (
+                <div className="px-2 py-2 text-[10px] text-app-subtext leading-relaxed">云端与基线一致，没有新内容</div>
+              ) : diffRows.map((row) => (
                 <div key={row.file} className="px-2 py-2">
-                  {/* 文件标题行：中文名 + 体积 + 状态（体积贴着状态左侧） */}
+                  {/* 文件标题行：中文名 + 体积（仅上传） + 状态（体积贴着状态左侧） */}
                   <div className="flex items-center gap-1.5 mb-1">
                     <span className="w-[7px] h-[7px] rounded-full shrink-0 bg-indigo-400"></span>
                     <span className="text-[11px] font-bold text-app-text">{row.label}</span>
                     <span className="ml-auto flex items-center gap-1.5 whitespace-nowrap">
-                      <span className="text-[10px] text-app-subtext">
-                        {cloudFileSizes?.[row.file] !== undefined
-                          ? formatByteSize(cloudFileSizes[row.file]!)
-                          : '计算中…'}
-                      </span>
+                      {cloudConfirm === 'upload' && (
+                        <span className="text-[10px] text-app-subtext">
+                          {cloudFileSizes?.[row.file] !== undefined
+                            ? formatByteSize(cloudFileSizes[row.file]!)
+                            : '计算中…'}
+                        </span>
+                      )}
                       <span className="text-[10px] text-indigo-400">
-                        {row.firstTime ? '首次上传' : '待上传'}
+                        {cloudConfirm === 'upload'
+                          ? (row.firstTime ? '首次上传' : '待上传')
+                          : (row.firstTime
+                              ? '云端首次上传'
+                              : [row.cloudDirty ? '云端有更新' : '', row.dirty ? '本地有改动' : ''].filter(Boolean).join(' · '))}
                       </span>
                     </span>
                   </div>
-                  {/* 差异明细 */}
+                  {/* 差异明细：上传 = 本地 vs 基线；下载 = 云端 vs 基线 + 本地 vs 基线 */}
                   {row.firstTime ? (
-                    <div className="text-[10px] text-app-subtext leading-relaxed pl-2.5">首次上传，暂无可对比的历史备份</div>
-                  ) : row.items && row.items.length > 0 ? (
-                    row.items.map((d, i) => (
-                      <div key={i} className="flex gap-2 items-start pl-2.5 py-1">
-                        <span className={`mt-[5px] w-[5px] h-[5px] rounded-full shrink-0 ${d.kind === 'add' ? 'bg-brand-green' : d.kind === 'remove' ? 'bg-brand-red' : 'bg-indigo-400'}`}></span>
-                        {/* 二级文字：新增/删除/更新统一字号字重与颜色（仅小圆点保留语义色） */}
-                        <div className="text-[10px] leading-relaxed break-words min-w-0">
-                          <div className="text-app-text font-semibold [overflow-wrap:anywhere]">{d.text.split('\n')[0]}</div>
-                          {d.text.split('\n').slice(1).map((line, j) => (
-                            <div key={j} className="text-app-rowtext whitespace-pre-wrap [overflow-wrap:anywhere]">{line.replace(/^ {2}/, '')}</div>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
+                    <div className="text-[10px] text-app-subtext leading-relaxed pl-2.5">
+                      {cloudConfirm === 'upload' ? '首次上传，暂无可对比的历史备份' : '云端首次上传，暂无可对比的历史备份'}
+                    </div>
+                  ) : isDiffEmpty(row) ? (
                     <div className="text-[10px] text-app-subtext leading-relaxed pl-2.5">内容有更新</div>
+                  ) : (
+                    <>
+                      {cloudConfirm === 'upload'
+                        ? renderDiffItems(row.items ?? [], 'local', row.file, { tagLocal: false, allowDiscard: false })
+                        : (
+                          <>
+                            {renderDiffItems(row.cloudItems ?? [], 'cloud', row.file, { tagLocal: false, allowDiscard: true })}
+                            {renderDiffItems(row.items ?? [], 'local', row.file, { tagLocal: true, allowDiscard: true })}
+                          </>
+                        )}
+                    </>
                   )}
                 </div>
               ))}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-1.5 w-full">
-             <button
-               onClick={closeCloudConfirm}
-               className="py-1.5 rounded-lg border border-app-border text-[11px] text-app-subtext hover:bg-app-input transition-colors font-medium"
-             >
-               取消
-             </button>
-             <button
-               onClick={cloudConfirm === 'upload' ? handleCloudUpload : handleCloudDownload}
-               className="py-1.5 rounded-lg text-[11px] text-white font-bold transition-opacity hover:opacity-90 bg-indigo-600"
-             >
-               确定
-             </button>
+          <div className={`${downloadDiff ? 'flex' : 'grid grid-cols-2'} gap-1.5 w-full`}>
+            {downloadDiff ? (
+              <button
+                onClick={handleApplyDownloadDiff}
+                className="flex-1 py-1.5 rounded-lg text-[11px] text-white font-bold transition-opacity hover:opacity-90 bg-indigo-600"
+                title="把面板内容（含被丢弃条目的回退）写回本地，并把结果作为新基线"
+              >
+                覆盖本地
+              </button>
+            ) : cloudConfirm === 'download' ? (
+              <>
+                <button
+                  onClick={handleDownloadDiff}
+                  disabled={isDiffLoading}
+                  className="py-1.5 rounded-lg border border-app-border text-[11px] text-app-text hover:bg-app-input transition-colors font-medium disabled:opacity-50"
+                  title="只读取云端数据做差异对比，不覆盖本地"
+                >
+                  {isDiffLoading ? '读取中…' : '差异对比'}
+                </button>
+                <button
+                  onClick={handleCloudDownload}
+                  className="py-1.5 rounded-lg text-[11px] text-white font-bold transition-opacity hover:opacity-90 bg-indigo-600"
+                >
+                  确定
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={closeCloudConfirm}
+                  className="py-1.5 rounded-lg border border-app-border text-[11px] text-app-subtext hover:bg-app-input transition-colors font-medium"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={handleCloudUpload}
+                  className="py-1.5 rounded-lg text-[11px] text-white font-bold transition-opacity hover:opacity-90 bg-indigo-600"
+                >
+                  确定
+                </button>
+              </>
+            )}
           </div>
           <div
             className="absolute -top-1.5 w-3 h-3 bg-app-card border-l border-t border-app-border rotate-45"
@@ -2041,7 +2380,8 @@ export default function App() {
           ></div>
        </div>
     </div>
-  );
+    );
+  };
 
   const renderActionButtons = () => (
     <div className="relative">
