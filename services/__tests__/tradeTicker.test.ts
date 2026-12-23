@@ -182,6 +182,17 @@ describe('卖出后回落到买点（买回提示）', () => {
     expect(rebuy?.lots[0].buyDate).toBe(1);         // 买点那笔买入的时间
     expect(rebuy?.lots[0].buyLabel).toBe('买入');   // 与「卖出III」同一表达：标签 + 体量档位
     expect(rebuy?.lots[0].note).toBeNull();         // 只有一个买点时不提示数量
+    expect(rebuy?.lots[0].shares).toBe(100);        // 未被回补的份额：留给交易弹窗预填手数
+  });
+
+  it('部分回补 → 播报且手数取未回补的差额', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 300, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 300, createdAt: 2 }),
+      mkTrade({ id: 'b2', side: 'buy', price: 10, shares: 200, createdAt: 3 }),
+    ], 10);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy?.lots[0].shares).toBe(100);
   });
 
   it('多个买点符合 → 只播最低买点，末尾提示跨 n 个买点', () => {

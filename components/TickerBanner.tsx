@@ -5,7 +5,7 @@
 //   · 滚轮/触控板可手动横向拨动（触控板双指左右 = deltaX，普通鼠标滚轮 = deltaY，统一换算成横向位移），
 //     拨动后位置会被归一化到 [−内容宽, 0]，循环依旧无缝。
 import React, { useEffect, useRef, useState } from 'react';
-import type { TickerItem } from '../services/tradeTicker';
+import type { TickerItem, TickerLot } from '../services/tradeTicker';
 import { formatPrice } from '../services/indicators';
 
 const SCROLL_SPEED = 55; // 像素/秒
@@ -25,7 +25,7 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
   items: TickerItem[];
   groupKey?: string;
   trailingSeparator?: boolean;
-  onLotClick?: (stockId: string, anchor: HTMLElement) => void;
+  onLotClick?: (stockId: string, anchor: HTMLElement, lot?: TickerLot) => void;
 }) {
   // 悬停某一笔播报时，只给该笔里的着色文字加下划线。
   // 用下边框而不是 text-decoration：flex 行内盒子的 text-decoration 常被行高裁掉，看起来断续。
@@ -33,8 +33,8 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
   // 循环滚动会渲染两份内容（第二份用于首尾衔接）。两份都必须可点：
   // 之前只让第一份可点，导致可视区域滑到第二份时点击毫无反应（移动端尤其明显）。
   const clickable = !!onLotClick;
-  const open = (stockId: string, e: React.MouseEvent<HTMLElement>) => {
-    if (clickable) onLotClick?.(stockId, e.currentTarget as HTMLElement);
+  const open = (stockId: string, e: React.MouseEvent<HTMLElement>, lot?: TickerLot) => {
+    if (clickable) onLotClick?.(stockId, e.currentTarget as HTMLElement, lot);
   };
   return (
     <div className="flex items-center shrink-0" aria-hidden={groupKey ? true : undefined}>
@@ -57,7 +57,7 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
                 key={j}
                 type="button"
                 disabled={!clickable}
-                onClick={(e) => { if (clickable) onLotClick?.(item.stockId, e.currentTarget); }}
+                onClick={(e) => { if (clickable) onLotClick?.(item.stockId, e.currentTarget, lot); }}
                 className={`inline-flex items-baseline bg-transparent border-0 p-0 m-0 text-left font-semibold group/lot${clickable ? ' cursor-pointer' : ''}`}
               >
                 {/* 同一只股票不同单子之间保留分隔符，间距收紧到最小 */}
@@ -145,7 +145,7 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
 export default function TickerBanner({ items, emptyText, onLotClick }: {
   items: TickerItem[];
   emptyText?: string;
-  onLotClick?: (stockId: string, anchor: HTMLElement) => void;
+  onLotClick?: (stockId: string, anchor: HTMLElement, lot?: TickerLot) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);

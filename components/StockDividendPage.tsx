@@ -561,7 +561,8 @@ const openScheme = (url: string): void => {
 };
 
 // 弹窗标题栏（带公告链接）——单一实现：交易弹窗与股票详情弹窗共用。
-// 点击名称：已有链接直接跳转，无链接进入编辑态；编辑态提供「用当前链接跳转」「保存链接」，关闭键变为「取消编辑」。
+// 点击名称：默认跳转链接（传了 onTitleClick 时改为执行该回调，如交易弹窗跳回测）；
+// 标题右侧的链接图标单独负责「跳转 / 编辑链接」；编辑态提供「用当前链接跳转」「保存链接」，关闭键变为「取消编辑」。
 // 编辑态为组件内部局部状态，各弹窗互不影响。
 function StockLinkTitleBar({
   title,
@@ -569,6 +570,7 @@ function StockLinkTitleBar({
   onPointerDown,
   onSaveLink,
   onClose,
+  onTitleClick,
   closeTitle = '关闭',
 }: {
   title: React.ReactNode;
@@ -576,6 +578,8 @@ function StockLinkTitleBar({
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onSaveLink: (link: string | undefined) => void;
   onClose: () => void;
+  /** 点击标题本体时的行为（不传则沿用「跳转链接」） */
+  onTitleClick?: () => void;
   closeTitle?: string;
 }) {
   const [editing, setEditing] = useState(false);
@@ -612,16 +616,28 @@ function StockLinkTitleBar({
             className="flex-1 min-w-0 mr-1 no-spinners bg-app-input border border-app-border rounded px-2 py-0.5 text-[11px] text-app-text outline-none focus:border-brand-yellow/50 focus:ring-1 focus:ring-brand-yellow/50 transition-all placeholder:text-app-subtext/40"
           />
         ) : (
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={openLink}
-            className="inline-flex items-center gap-1 text-app-subtext/70 hover:text-indigo-400 transition-colors min-w-0"
-            title={link ? '打开公告链接' : '添加公告链接'}
-          >
-            <span className="inline-flex items-baseline gap-2 min-w-0 text-[13px] font-bold tracking-wider truncate">{title}</span>
-            {link ? <Link size={13} className="shrink-0" /> : <SquarePen size={13} className="shrink-0" />}
-          </button>
+          <span className="inline-flex items-center gap-1 min-w-0">
+            {/* 标题本体：有 onTitleClick 时执行该回调（交易弹窗 → 打开回测），否则沿用跳转链接 */}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onTitleClick ?? openLink}
+              className="inline-flex items-baseline min-w-0 text-app-subtext/70 hover:text-indigo-400 transition-colors"
+              title={onTitleClick ? '打开回测' : (link ? '打开公告链接' : '添加公告链接')}
+            >
+              <span className="inline-flex items-baseline gap-2 min-w-0 text-[13px] font-bold tracking-wider truncate">{title}</span>
+            </button>
+            {/* 链接图标：始终负责链接跳转 / 添加链接 */}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={openLink}
+              className="text-app-subtext/70 hover:text-indigo-400 transition-colors shrink-0 inline-flex items-center"
+              title={link ? '打开公告链接' : '添加公告链接'}
+            >
+              {link ? <Link size={13} /> : <SquarePen size={13} />}
+            </button>
+          </span>
         )}
       </div>
       <div className="flex items-center gap-1 shrink-0">
@@ -1129,6 +1145,25 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
   const ttlBtnRef = useRef<HTMLButtonElement>(null);
   const ttlPanelRef = useRef<HTMLDivElement>(null);
   const ttlHideTimer = useRef<number | null>(null);
+  // 长按「挂买/挂卖」徽标跳转公告链接：定时器 + 已触发标记（触发后要吃掉紧跟的 click，避免又打开有效期面板）
+  const linkPressTimer = useRef<number | null>(null);
+  const linkPressFired = useRef(false);
+  const clearLinkPress = () => {
+    if (linkPressTimer.current != null) {
+      clearTimeout(linkPressTimer.current);
+      linkPressTimer.current = null;
+    }
+  };
+  const startLinkPress = () => {
+    if (t.status !== 'pending' || !stock.link) return;
+    linkPressFired.current = false;
+    clearLinkPress();
+    linkPressTimer.current = window.setTimeout(() => {
+      linkPressFired.current = true;
+      const url = stock.link ? buildAmihexinUrl(stock.link) : '';
+      if (url) openScheme(url);
+    }, 500);
+  };
   // 有效期面板是 body 级 portal（在宿主元素之外），宿主浮窗需据此保持打开，
   // 否则鼠标移入面板会触发宿主的 mouseleave，浮窗连同面板一起被卸载，表现为"点了没反应"
   useEffect(() => {
@@ -1269,10 +1304,17 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
             <button
               ref={ttlBtnRef}
               type="button"
+              title={t.status === 'pending' && stock.link ? '长按打开公告链接' : undefined}
+              onPointerDown={startLinkPress}
+              onPointerUp={clearLinkPress}
+              onPointerLeave={clearLinkPress}
+              onPointerCancel={clearLinkPress}
               onMouseEnter={() => { if (t.status === 'pending') { clearHideTimer(); setTtlPanelOpen(true); } }}
               onMouseLeave={() => { if (t.status === 'pending') scheduleHide(); }}
               onClick={(e) => {
                 e.stopPropagation();
+                // 长按已跳转链接：本次点击只做收尾，不再切换状态/开有效期面板
+                if (linkPressFired.current) { linkPressFired.current = false; return; }
                 if (t.status === 'pending') {
                   if (!ttlPanelOpen) {
                     // 未打开：打开并固定
@@ -6452,9 +6494,20 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                 <TickerBanner
                   items={tickerItems}
                   emptyText={`暂无涨跌超过 ${tickerUpThreshold}% / ${tickerDownThreshold}% 的持仓买入`}
-                  onLotClick={(stockId, anchor) => {
+                  onLotClick={(stockId, anchor, lot) => {
                     const s = stocks.find(x => x.id === stockId);
-                    if (s) openTradeInfo(anchor, s);
+                    if (!s) return;
+                    // 买回提示：预填「买入」、买点与现价中较低者、该笔卖出尚未回补的份额，备注末尾追加提示语
+                    if (lot?.buyPrice != null && lot.shares != null) {
+                      const buyPx = s.price > 0 ? Math.min(lot.buyPrice, s.price) : lot.buyPrice;
+                      openTradeInfo(anchor, s, { side: 'buy', price: buyPx });
+                      setAddTradeShares(String(lot.shares));
+                      const dividend = getDividendForYear(s, getSelectedYear(s)) || 0;
+                      const baseNote = buildGridNoteText(dividend, buyPx);
+                      setAddTradeNote(baseNote ? `${baseNote}卖出回落至买点` : '卖出回落至买点');
+                      return;
+                    }
+                    openTradeInfo(anchor, s);
                   }}
                 />
               </div>
@@ -8744,6 +8797,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
               link={s.link}
               onPointerDown={backdropMode ? undefined : handleTradeDragStart}
               onSaveLink={(v) => onStocksChange(stocks.map(x => x.id === s.id ? { ...x, link: v } : x))}
+              onTitleClick={() => {
+                // 标题点击：关闭交易弹窗并打开该股回测页（链接跳转改由标题右侧图标负责）
+                closeTradeInfo();
+                setBacktestStock(s);
+              }}
               onClose={closeTradeInfo}
             />
 

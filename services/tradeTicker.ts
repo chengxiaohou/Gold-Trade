@@ -70,6 +70,8 @@ export interface TickerLot {
   buyDate?: number | null;
   /** 买回条目：买点标签（含该笔买入的体量档位，如「买入II」），与「卖出III」同一表达格式 */
   buyLabel?: string | null;
+  /** 买回条目：该笔卖出尚未被回补的份额（点开交易弹窗时预填为买入手数） */
+  shares?: number | null;
 }
 
 export interface TickerItem {
@@ -313,6 +315,8 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
           buyDate: buyDateOf(lowest),
           // 买点沿用卖出条目的表达格式：日期 + 标签（含体量档位）+ 价格
           buyLabel: `买入${tradeVolumeLabel(lowest)}`,
+          // 缺口份额：点开交易弹窗时直接预填为买入手数
+          shares: uncovered.get(sell.id) ?? null,
           note: reached.length > 1 ? `跨${reached.length}个买点` : null,
         });
       }
