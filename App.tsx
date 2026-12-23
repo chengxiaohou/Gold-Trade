@@ -1649,11 +1649,9 @@ export default function App() {
         const ms = merged.settings as Partial<AppSettings>;
         setAppSettings(prev => ({ ...prev, ...ms }));
       }
-      // 结果即新基线（被丢弃的条目已回退到旧基线值）
-      setCloudFileBaselines(prev => ({
-        ...prev,
-        gold: buildGoldFileFingerprint({ trades: mergedTrades, settings: (merged.settings || {}) as Record<string, unknown> }),
-      }));
+      // 基线对齐「云端最新」而不是写回结果：
+      // 本地保留下来但云端还没有的改动，仍应显示为「待上传」；被丢弃的条目已回退到旧基线值。
+      setCloudFileBaselines(prev => ({ ...prev, gold: cloudFp }));
     } else {
       const stocksFp = diff.cloudFingerprints[CLOUD_STOCKS_FILENAME];
       const finFp = diff.cloudFingerprints[CLOUD_FINANCIALS_FILENAME];
@@ -1697,16 +1695,8 @@ export default function App() {
         localStorage.setItem('bt_strategy_presets', JSON.stringify(presets));
         bumpBacktestPresets();
       }
-      // 写回后的结果即新基线：股票/分红两文件都按落地后的内容重新计算指纹
-      setCloudFileBaselines(prev => ({
-        ...prev,
-        stocks: buildStocksFileFingerprint({
-          stocks: cloudMerged.mergedStocks,
-          stockSettings: mergedSettings,
-          backtestStrategyPresets: presets,
-        }),
-        financials: buildFinancialsFileFingerprint(cloudMerged.mergedStocks),
-      }));
+      // 基线对齐「云端最新」：保留在本地、云端还没有的改动继续显示为「待上传」
+      setCloudFileBaselines(prev => ({ ...prev, stocks: stocksFp, financials: finFp }));
     }
     setDownloadSuccess(true);
     setTimeout(() => setDownloadSuccess(false), 2000);
