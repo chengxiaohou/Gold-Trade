@@ -8750,10 +8750,18 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             <div className="px-3 py-3 space-y-3 bg-app-card overflow-y-auto custom-scrollbar" style={{ maxHeight: tradeBodyMaxH ?? undefined }}>
               {/* 当前持仓概要 */}
               <div className="border border-app-border rounded-lg divide-y divide-app-border bg-app-input/50">
-                <div className="grid grid-cols-4 gap-2 px-2.5 pb-2 pt-1.5">
+                <div className="grid grid-cols-5 gap-1 px-2.5 pb-2 pt-1.5">
                     <div className="flex flex-col items-center gap-0.5">
                       <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">现价</span>
                       <span className={`font-mono font-bold text-[11px] ${marketPrice > 0 && posShares > 0 ? priceColor(marketPrice, costBasis) : 'text-app-text'}`}>{marketPrice > 0 ? fmtP(marketPrice) : '-'}</span>
+                    </div>
+                    <div className="flex flex-col items-center gap-0.5">
+                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最高</span>
+                      <span className={`font-mono font-bold text-[11px] ${s.high > 0 ? 'text-brand-red' : 'text-app-text'}`}>{s.high > 0 ? fmtP(s.high) : '-'}</span>
+                    </div>
+                    <div className="flex flex-col items-center gap-0.5">
+                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最低</span>
+                      <span className={`font-mono font-bold text-[11px] ${s.low > 0 ? 'text-brand-green' : 'text-app-text'}`}>{s.low > 0 ? fmtP(s.low) : '-'}</span>
                     </div>
                     <div className="flex flex-col items-center gap-0.5">
                       <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">持仓均价</span>
@@ -8763,13 +8771,13 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                       <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">回本价</span>
                       <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costBasis > 0 ? priceColor(breakEven, marketPrice, true) : 'text-app-text'}`}>{posShares > 0 && costBasis > 0 ? fmtP(breakEven) : '-'}</span>
                     </div>
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">股息率</span>
-                      {/* 与列表页持仓列同口径：按持仓成本的股息率（分红 / 持仓均价）；高于现价股息率显红，反之显绿 */}
-                      <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costDivRate > 0 && priceDivRate > 0 && Math.abs(costDivRate - priceDivRate) >= 0.005 ? (costDivRate > priceDivRate ? 'text-brand-red' : 'text-brand-green') : 'text-app-text'}`}>{posShares > 0 && costDivRate > 0 ? `${costDivRate.toFixed(2)}%` : '-'}</span>
-                    </div>
                   </div>
-                <div className="px-2.5 pt-1.5 pb-2 grid grid-cols-4 gap-1">
+                <div className="px-2.5 pt-1.5 pb-2 grid grid-cols-5 gap-1">
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">股息率</span>
+                    {/* 与列表页持仓列同口径：按持仓成本的股息率（分红 / 持仓均价）；高于现价股息率显红，反之显绿 */}
+                    <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costDivRate > 0 && priceDivRate > 0 && Math.abs(costDivRate - priceDivRate) >= 0.005 ? (costDivRate > priceDivRate ? 'text-brand-red' : 'text-brand-green') : 'text-app-text'}`}>{posShares > 0 && costDivRate > 0 ? `${costDivRate.toFixed(2)}%` : '-'}</span>
+                  </div>
                   <div className="flex flex-col items-center gap-0.5">
                     <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">浮动盈亏</span>
                     <span className={`font-mono font-bold text-[11px] ${posShares > 0 && marketPrice > 0 ? (floatingPnl >= 0 ? 'text-brand-red' : 'text-brand-green') : 'text-app-subtext'}`}>

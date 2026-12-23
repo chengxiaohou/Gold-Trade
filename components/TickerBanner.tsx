@@ -6,6 +6,7 @@
 //     拨动后位置会被归一化到 [−内容宽, 0]，循环依旧无缝。
 import React, { useEffect, useRef, useState } from 'react';
 import type { TickerItem } from '../services/tradeTicker';
+import { formatPrice } from '../services/indicators';
 
 const SCROLL_SPEED = 55; // 像素/秒
 const RESUME_DELAY_MS = 500; // 暂停解除后等待多久才继续滚动（毫秒）
@@ -16,6 +17,7 @@ const formatDay = (ts: number): string => {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 };
 const fmtAmount = (v: number): string => `¥${Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// 价格展示统一走 formatPrice：股票 2 位小数、ETF 3 位小数（如 16.9 → 16.90），不可自定义
 // 涨跌幅展示与列表「涨跌幅」列同口径：带正负号，如 +5.23% / -3.10%
 const formatPct = (v: number): string => `${v >= 0 ? '+' : '-'}${Math.abs(v).toFixed(2)}%`;
 
@@ -25,27 +27,30 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
   trailingSeparator?: boolean;
   onLotClick?: (stockId: string, anchor: HTMLElement) => void;
 }) {
-  // 悬停某一笔播报时，只给该笔里的着色文字加下划线（颜色随自身文字色）
-  const U = 'group-hover/lot:underline decoration-1 underline-offset-2';
-  const clickable = !!onLotClick && !groupKey;
+  // 悬停某一笔播报时，只给该笔里的着色文字加下划线。
+  // 用下边框而不是 text-decoration：flex 行内盒子的 text-decoration 常被行高裁掉，看起来断续。
+  const U = 'border-b border-transparent group-hover/lot:border-current';
+  // 循环滚动会渲染两份内容（第二份用于首尾衔接）。两份都必须可点：
+  // 之前只让第一份可点，导致可视区域滑到第二份时点击毫无反应（移动端尤其明显）。
+  const clickable = !!onLotClick;
   const open = (stockId: string, e: React.MouseEvent<HTMLElement>) => {
     if (clickable) onLotClick?.(stockId, e.currentTarget as HTMLElement);
   };
   return (
     <div className="flex items-center shrink-0" aria-hidden={groupKey ? true : undefined}>
       {items.map((item, i) => {
-        // 挂单条目统一用交易列的「挂单橙」（text-orange-400）；持仓买入仍按涨红跌绿
-        const isPending = item.kind !== 'position';
+        // 挂单条目统一用交易列的「挂单橙」（text-orange-400）；持仓买入与买回提示仍按涨红跌绿
+        const isPending = item.kind === 'nearFill' || item.kind === 'expiring';
         const color = isPending ? 'text-orange-400' : item.dir === 'up' ? 'text-brand-red' : 'text-brand-green';
         return (
           <span key={`${groupKey ?? ''}${item.stockId}-${item.dir}-${item.kind}`} className="flex items-baseline whitespace-nowrap text-[11px] font-semibold leading-none">
             {/* 股票之间只留间距，不再画分隔符 */}
             {i > 0 && <span className="mx-2" />}
-            {/* 股票名可点但不加下划线 */}
+            {/* 股票名（标题）后可跟该股现价；名字与价格都可点开交易弹窗 */}
             <span
               onClick={(e) => open(item.stockId, e)}
               className={`${color}${clickable ? ' cursor-pointer' : ''}`}
-            >【{item.stockName}】</span>
+            >【{item.stockName}{item.price > 0 ? <span className="font-mono">｜{formatPrice(item.price, item.stockName)}</span> : null}】</span>
             {item.lots.map((lot, j) => (
               // 按交易单区分点击区域：整笔（含灰色文字）可点，下划线只出现在该笔的着色文字上
               <button
@@ -60,7 +65,42 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
                 <span className="text-app-subtext font-mono">{formatDay(lot.date)}</span>
                 {/* 整行统一字号/字重，只用颜色区分主次与涨跌 */}
                 <span className={`${color} mx-1 ${U}`}>{lot.statusLabel}</span>
-                {lot.pct != null && (
+                {/* 挂单条目：先给挂单价格，再跟上与现价的价差 */}
+                {item.kind !== 'rebuy' && lot.orderPrice != null && (
+                  <span className="font-mono text-app-subtext">{formatPrice(lot.orderPrice, item.stockName)}</span>
+                )}
+                {/* 买回条目：卖出（日期 + 标签 + 价格）→ 回落到买点（同样带日期/标签/价格）+ 现价距买点的百分比 */}
+                {item.kind === 'rebuy' ? (
+                  <>
+                    {lot.sellPrice != null && (
+                      <span className={`font-mono text-brand-green ${U}`}>{formatPrice(lot.sellPrice, item.stockName)}</span>
+                    )}
+                    <span className="text-app-subtext mx-1">，已回落到</span>
+                    {lot.buyDate != null && (
+                      <span className="font-mono text-app-subtext">{formatDay(lot.buyDate)}</span>
+                    )}
+                    <span className={`text-brand-red mx-1 ${U}`}>{lot.buyLabel ?? '买入'}</span>
+                    {lot.buyPrice != null && (
+                      <span className={`font-mono text-brand-red ${U}`}>{formatPrice(lot.buyPrice, item.stockName)}</span>
+                    )}
+                    {lot.pct != null && (
+                      <>
+                        {/* 先标方向（现价在买点上方/下方），再给差价：
+                            正数（还在买点上方）用中性灰，负数（已跌破买点）才用绿 */}
+                        <span className="text-app-subtext ml-1">{lot.pct >= 0 ? '上方' : '下方'}</span>
+                        <span className={`font-mono ml-1 ${lot.pct >= 0 ? 'text-app-subtext' : `text-brand-green ${U}`}`}>{formatPct(lot.pct)}</span>
+                        <span className="text-app-subtext">位置</span>
+                      </>
+                    )}
+                    {/* 现价相对卖出点的差距（恒为负，表示已从卖出点回落多少） */}
+                    {lot.sellGapPct != null && (
+                      <>
+                        <span className="text-app-subtext ml-1">距卖出</span>
+                        <span className={`font-mono text-brand-green ml-1 ${U}`}>{formatPct(lot.sellGapPct)}</span>
+                      </>
+                    )}
+                  </>
+                ) : lot.pct != null && (
                   // 涨跌幅与列表涨跌幅列一致：正负号 + 数字整体着色（红涨绿跌）
                   <span className={`font-mono ${color} ${U}`}>{formatPct(lot.pct)}</span>
                 )}

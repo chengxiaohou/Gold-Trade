@@ -38,14 +38,20 @@ export const TICKER_DEFAULT_MIN_PROFIT = 150; // 上涨条目最小可获利金�
 // 挂单播报阈值：挂单价差 ≤0.3% 视为「即将成交」；剩余有效期 ≤1 天视为「即将过期」
 export const PENDING_NEAR_MATCH_PCT = 0.3;
 export const PENDING_EXPIRING_DAYS = 1;
+// 买回提示：卖出点 → 买点的跌幅至少 3% 才算「值得买回的价差」
+export const REBOUND_MIN_DROP_PCT = 3;
+// 买回提示：现价回落到买点上方 0.5% 以内（含任意更低）即触发
+export const REBOUND_NEAR_BUY_PCT = 0.5;
 
-export type TickerKind = 'position' | 'nearFill' | 'expiring';
+export type TickerKind = 'position' | 'nearFill' | 'expiring' | 'rebuy';
 
 export interface TickerLot {
   date: number;        // 买入时间戳（成交时间优先）
   statusLabel: string; // 如「买入III」「挂卖II」
   pct: number | null;  // 涨跌幅（%）；挂单条目为 null（改用 gapPct + note 表达）
   amount: number | null; // 可获利金额（仅上涨条目；其余为 null）
+  /** 挂单条目：挂单价格（元/股），与 gapPct 一起展示「挂单价 ↔ 现价」 */
+  orderPrice?: number | null;
   /** 挂单价差（%，与列表「交易」列同口径：以交易价为基准，现价高于交易价为正） */
   gapPct?: number | null;
   /** 挂单是否已到价（可能已成交）：与列表「交易」列 likelyFill 同判定，决定价差是否着色 */
@@ -54,13 +60,25 @@ export interface TickerLot {
   note?: string | null;
   /** 下跌条目的股息率网格差距文案（如「6.84%｜+0.26%」）：该笔买入价股息率 ｜ 与现价股息率之差 */
   divText?: string | null;
+  /** 买回条目：卖出价（元/股） */
+  sellPrice?: number | null;
+  /** 买回条目：现价相对卖出价的涨跌幅（%，恒为负：已从卖出点回落） */
+  sellGapPct?: number | null;
+  /** 买回条目：最低买点价（元/股） */
+  buyPrice?: number | null;
+  /** 买回条目：买点那笔买入的时间戳（与卖出条目同样先给日期） */
+  buyDate?: number | null;
+  /** 买回条目：买点标签（含该笔买入的体量档位，如「买入II」），与「卖出III」同一表达格式 */
+  buyLabel?: string | null;
 }
 
 export interface TickerItem {
   stockId: string;
   stockName: string;
+  /** 该股现价（播报标题里跟在名字后面展示）；0 表示暂无价格 */
+  price: number;
   dir: 'up' | 'down';
-  kind: TickerKind;     // position=持仓买入；nearFill=即将成交挂单；expiring=即将过期挂单
+  kind: TickerKind;     // position=持仓买入；nearFill=即将成交挂单；expiring=即将过期挂单；rebuy=卖出后回落到买点
   lots: TickerLot[];   // 已按幅度降序排列，最多 maxPerStock 条
   hiddenCount: number; // 超出上限被省略的单数
   leadPct: number;     // 该条目中最强的一单涨跌幅（用于条目间排序）
@@ -89,6 +107,41 @@ const pendingRemainingDays = (t: StockTrade, now: number): number => {
 };
 const pendingSideLabel = (t: StockTrade): string => `挂${t.side === 'sell' ? '卖' : '买'}${tradeVolumeLabel(t)}`;
 
+/**
+ * 反向做T配对：算出每笔卖出「尚未被后续买入回补的份额」。
+ * 规则与做T的 matchDtSell 完全同源，只是方向反过来：
+ *   - 按成交时间顺序扫描；卖出进入「待回补栈」；
+ *   - 之后的买入优先回补**最近一笔**还没补满的卖出（LIFO，与 matchDtSell 取 lots 末尾一致）；
+ *   - 份额被补满的卖出视为已接盘，不再提示买回。
+ * 返回只包含「仍有缺口」的卖出（id → 剩余未被回补的份额）。
+ */
+function uncoveredSellShares(trades: StockTrade[]): Map<string, number> {
+  const sorted = trades
+    .filter(t => !t.isDeleted)
+    .sort((a, b) => buyDateOf(a) - buyDateOf(b));
+  const openSells: Array<{ id: string; rest: number }> = [];
+  for (const t of sorted) {
+    if (t.status !== 'filled') continue;
+    let shares = t.shares ?? 0;
+    if (shares <= 0) continue;
+    if (t.side === 'sell') {
+      openSells.push({ id: t.id, rest: shares });
+      continue;
+    }
+    // 买入：优先回补最近的一笔未补满卖出
+    while (shares > 0 && openSells.length > 0) {
+      const s = openSells[openSells.length - 1];
+      const take = Math.min(shares, s.rest);
+      s.rest -= take;
+      shares -= take;
+      if (s.rest <= 0) openSells.pop();
+    }
+  }
+  const out = new Map<string, number>();
+  for (const s of openSells) if (s.rest > 0) out.set(s.id, s.rest);
+  return out;
+}
+
 export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {}): TickerItem[] {
   const upThreshold = Math.max(0, opts.upThreshold ?? TICKER_DEFAULT_THRESHOLD);
   const downThreshold = Math.max(0, opts.downThreshold ?? TICKER_DEFAULT_THRESHOLD);
@@ -99,6 +152,7 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
   const items: TickerItem[] = [];
   const nearFillItems: TickerItem[] = [];
   const expiringItems: TickerItem[] = [];
+  const rebuyItems: TickerItem[] = [];
   const now = Date.now();
 
   for (const s of stocks) {
@@ -151,6 +205,7 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
           statusLabel: pendingSideLabel(t),
           pct: null,
           amount: null,
+          orderPrice,
           gapPct: signedGap,
           likelyFill,
           note: '即将成交',
@@ -164,6 +219,7 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
           statusLabel: pendingSideLabel(t),
           pct: null,
           amount: null,
+          orderPrice,
           gapPct: signedGap,
           likelyFill,
           note: days <= 1 ? '当日过期' : `剩${days}天过期`,
@@ -184,6 +240,7 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
       items.push({
         stockId: s.id,
         stockName: s.name,
+        price: curPrice,
         dir: 'up',
         kind: 'position',
         lots,
@@ -203,11 +260,73 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
       items.push({
         stockId: s.id,
         stockName: s.name,
+        price: curPrice,
         dir: 'down',
         kind: 'position',
         lots: downs.slice(0, maxPerStock).map(c => ({ ...c.lot, divText: c.divText })),
         hiddenCount: Math.max(0, downs.length - maxPerStock),
         leadPct: downs.reduce((min, c) => Math.min(min, c.pct), 0),
+      });
+    }
+
+    // 买回提示：卖出之后，价格回落到前期买点附近（买点上方 0.5% 以内，或任意更低）。
+    // 条件：卖出价 → 该买点的跌幅 ≥3%；现价 ≤ 买点 ×(1+0.5%)。
+    // 同一笔卖出有多个买点符合时只播「最低买点」，其余只在末尾提示数量（等 n 个买点）。
+    const rebuyLots: TickerLot[] = [];
+    const sellTrades = trades
+      .filter(t => t.side === 'sell' && t.status === 'filled' && !t.isDeleted && (t.price ?? 0) > 0)
+      .sort((a, b) => buyDateOf(b) - buyDateOf(a));
+    if (sellTrades.length > 0) {
+      const buyPoints = trades.filter(t => t.side === 'buy' && t.status === 'filled' && !t.isDeleted && (t.price ?? 0) > 0);
+      // 与做T配对同源的反向检查：这笔卖出若已被之后的买入等额/超额回补，说明已经接盘，不再提示买回
+      const uncovered = uncoveredSellShares(trades);
+      const usedBuyIds = new Set<string>();
+      for (const sell of sellTrades) {
+        if (rebuyLots.length >= maxPerStock) break;
+        const sellPrice = sell.price ?? 0;
+        const sellDate = buyDateOf(sell);
+        if (!((uncovered.get(sell.id) ?? 0) > 0)) continue;
+        // 只认「卖出之前」的买点，且卖出价到买点的跌幅要够
+        const qualified = buyPoints.filter(b => {
+          const bp = b.price ?? 0;
+          if (!(bp > 0) || buyDateOf(b) > sellDate) return false;
+          return ((sellPrice - bp) / sellPrice) * 100 >= REBOUND_MIN_DROP_PCT;
+        });
+        // 现价必须已回落到买点附近（上方 0.5% 以内到任意更低）
+        const reached = qualified.filter(b => curPrice <= (b.price ?? 0) * (1 + REBOUND_NEAR_BUY_PCT / 100));
+        if (reached.length === 0) continue;
+        // 取最低买点（同一个买点只提示一次，避免多笔卖出重复播同一个价位）
+        const lowest = reached.reduce((min, b) => ((b.price ?? 0) < (min.price ?? 0) ? b : min));
+        if (usedBuyIds.has(lowest.id)) continue;
+        usedBuyIds.add(lowest.id);
+        const bp = lowest.price ?? 0;
+        rebuyLots.push({
+          date: sellDate,
+          statusLabel: `卖出${tradeVolumeLabel(sell)}`,
+          // 现价相对买点的偏离（≤ +0.5%）：负数表示已跌破买点
+          pct: ((curPrice - bp) / bp) * 100,
+          amount: null,
+          sellPrice,
+          // 现价相对卖出点的回落幅度（恒为负）
+          sellGapPct: ((curPrice - sellPrice) / sellPrice) * 100,
+          buyPrice: bp,
+          buyDate: buyDateOf(lowest),
+          // 买点沿用卖出条目的表达格式：日期 + 标签（含体量档位）+ 价格
+          buyLabel: `买入${tradeVolumeLabel(lowest)}`,
+          note: reached.length > 1 ? `跨${reached.length}个买点` : null,
+        });
+      }
+    }
+    if (rebuyLots.length > 0) {
+      rebuyItems.push({
+        stockId: s.id,
+        stockName: s.name,
+        price: curPrice,
+        dir: 'down',
+        kind: 'rebuy',
+        lots: rebuyLots,
+        hiddenCount: 0,
+        leadPct: rebuyLots.reduce((min, l) => Math.min(min, l.pct ?? 0), 0),
       });
     }
 
@@ -217,6 +336,7 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
       target.push({
         stockId: s.id,
         stockName: s.name,
+        price: curPrice,
         dir,
         kind,
         lots: bucket.slice(0, maxPerStock).map(x => x.lot),
@@ -234,10 +354,11 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
     pushPending(expBuy, 'down', 'expiring', expiringItems);
   }
 
-  // 持仓播报按「最该处理的」排在前，随后是即将成交的挂单、即将过期的挂单
+  // 持仓播报按「最该处理的」排在前，随后是「卖出后回落到买点」的买回提示、
+  // 即将成交的挂单、即将过期的挂单
   const positions = items.sort((a, b) => {
     if (a.dir !== b.dir) return a.dir === 'up' ? -1 : 1;
     return a.dir === 'up' ? b.leadPct - a.leadPct : a.leadPct - b.leadPct;
   });
-  return [...positions, ...nearFillItems, ...expiringItems];
+  return [...positions, ...rebuyItems, ...nearFillItems, ...expiringItems];
 }

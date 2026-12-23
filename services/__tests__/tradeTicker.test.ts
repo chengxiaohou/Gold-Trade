@@ -129,6 +129,9 @@ describe('buildTickerItems', () => {
     expect(near?.lots[0].note).toBe('即将成交');
     const expiring = items.find(i => i.kind === 'expiring');
     expect(expiring?.lots[0].note).toBe('当日过期');
+    // 过期挂单也要给出挂单价与现价差距
+    expect(expiring?.lots[0].orderPrice).toBe(9.5);
+    expect(expiring?.lots[0].gapPct).toBeCloseTo(10.3158, 3);
   });
 
   it('下跌条目附带股息率网格差距：买入价股息率 ｜ 与现价股息率之差', () => {
@@ -155,5 +158,100 @@ describe('buildTickerItems', () => {
       ],
     });
     expect(buildTickerItems([stock])).toHaveLength(0);
+  });
+});
+
+describe('卖出后回落到买点（买回提示）', () => {
+  const mkRebuy = (trades: ReturnType<typeof mkTrade>[], price: number) =>
+    buildTickerItems([mkStock('600096', '云天化', { price, stockTrades: trades })]);
+
+  it('卖出价到买点跌幅 ≥3%，现价回落到买点 → 播报买回', () => {
+    // 买 10 → 卖 11（跌幅 9.09%），现价回到 10
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 2 }),
+    ], 10);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy).toBeTruthy();
+    expect(rebuy?.dir).toBe('down');
+    expect(rebuy?.lots[0].statusLabel).toContain('卖出');
+    expect(rebuy?.lots[0].pct).toBeCloseTo(0, 5);   // 现价正好在买点
+    expect(rebuy?.lots[0].sellPrice).toBe(11);
+    expect(rebuy?.lots[0].sellGapPct).toBeCloseTo(-9.0909, 3); // 现价 10 距卖出 11 的回落幅度
+    expect(rebuy?.lots[0].buyPrice).toBe(10);
+    expect(rebuy?.lots[0].buyDate).toBe(1);         // 买点那笔买入的时间
+    expect(rebuy?.lots[0].buyLabel).toBe('买入');   // 与「卖出III」同一表达：标签 + 体量档位
+    expect(rebuy?.lots[0].note).toBeNull();         // 只有一个买点时不提示数量
+  });
+
+  it('多个买点符合 → 只播最低买点，末尾提示跨 n 个买点', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 'b2', side: 'buy', price: 9.5, shares: 100, createdAt: 2 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 3 }),
+    ], 9.5);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy?.lots[0].buyPrice).toBe(9.5);
+    expect(rebuy?.lots[0].note).toBe('跨2个买点');
+    expect(rebuy?.lots[0].pct).toBeCloseTo(0, 5);
+  });
+
+  it('卖出到买点跌幅不足 3% → 不播报买回', () => {
+    // 买 11 → 卖 11.1（跌幅 0.9%）
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 11, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11.1, shares: 100, createdAt: 2 }),
+    ], 11);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(false);
+  });
+
+  it('现价仍在买点上方超过 0.5% → 不播报买回', () => {
+    // 买点 10，上沿 10.05；现价 10.2 已回到 2% 上方但未进入 0.5% 区间
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 2 }),
+    ], 10.2);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(false);
+  });
+
+  it('买点在卖出之后不算买点', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 2 }),
+    ], 10);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(false);
+  });
+
+  it('卖出之后已有等额/超额买入接盘 → 不再提示买回', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 2 }),
+      // 卖出后又买回 100 股（等额覆盖）
+      mkTrade({ id: 'b2', side: 'buy', price: 10, shares: 100, createdAt: 3 }),
+    ], 10);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(false);
+  });
+
+  it('卖出之后只回补了部分手数 → 仍然提示买回', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 2 }),
+      mkTrade({ id: 'b2', side: 'buy', price: 10, shares: 50, createdAt: 3 }),
+    ], 10);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy).toBeTruthy();
+    expect(rebuy?.lots[0].buyPrice).toBe(10);
+  });
+
+  it('两笔卖出只回补了一笔 → 只有被回补的那笔不播报（回补份额不重复计数）', () => {
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, createdAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, createdAt: 2 }),
+      mkTrade({ id: 's2', side: 'sell', price: 11, shares: 100, createdAt: 3 }),
+      // 只买回 100 股：按「最近优先」回补 s2，s1 仍然有缺口
+      mkTrade({ id: 'b2', side: 'buy', price: 10, shares: 100, createdAt: 4 }),
+    ], 10);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy?.lots).toHaveLength(1);
   });
 });
