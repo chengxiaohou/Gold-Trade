@@ -3508,7 +3508,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
 
   // 股票名称文字长按：打开公告链接（点一下仍是进回测，长按才触发链接）
   const nameLongPressTimerRef = useRef<number | null>(null);
-  const nameLongPressFiredRef = useRef(false);
+  // 长按触发时刻（毫秒）：只为吞掉紧跟其后的那一次 click，600ms 后自动失效，
+  // 避免「长按跳转到别的 App 后 click 没送达」把下一次正常点击也吞掉
+  const nameLongPressAtRef = useRef(0);
+  // 按下后注册的全局监听清理函数（位移/滚动/抬手任一发生即取消长按）
+  const nameLongPressCleanupRef = useRef<(() => void) | null>(null);
 
   // 操作列小眼睛：长按 600ms 把"被按这只的目标状态"套用到全部股票（点一下仍只切当前行）
   const eyeLongPressTimerRef = useRef<number | null>(null);
@@ -3534,11 +3538,41 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   const cancelRowEditRef = useRef(cancelRowEdit);
   cancelRowEditRef.current = cancelRowEdit;
 
-  const startNameLongPress = (stock: StockEntry) => {
-    if (nameLongPressTimerRef.current !== null) return;
-    nameLongPressTimerRef.current = window.setTimeout(() => {
+  const stopNameLongPress = () => {
+    if (nameLongPressTimerRef.current !== null) {
+      clearTimeout(nameLongPressTimerRef.current);
       nameLongPressTimerRef.current = null;
-      nameLongPressFiredRef.current = true;
+    }
+    if (nameLongPressCleanupRef.current) {
+      nameLongPressCleanupRef.current();
+      nameLongPressCleanupRef.current = null;
+    }
+  };
+
+  // 长按取消的判定不再依赖 pointerleave/pointercancel：
+  // 移动端手指按在窄单元格上轻微抖动就会触发 pointerleave，Safari 决定滚动时又会直接给 pointercancel，
+  // 两者都会把 600ms 的计时器提前清掉，表现为「长按有时候没反应」。
+  // 改为：只有位移超过阈值、页面/表格发生滚动、或抬手，才取消长按。
+  const NAME_LONG_PRESS_MOVE_TOLERANCE = 12;
+  const startNameLongPress = (stock: StockEntry, ev?: React.PointerEvent) => {
+    if (nameLongPressTimerRef.current !== null) return;
+    const startX = ev?.clientX ?? 0;
+    const startY = ev?.clientY ?? 0;
+    const cancel = () => stopNameLongPress();
+    const onMove = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > NAME_LONG_PRESS_MOVE_TOLERANCE) cancel();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cancel);
+    window.addEventListener('scroll', cancel, true);
+    nameLongPressCleanupRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cancel);
+      window.removeEventListener('scroll', cancel, true);
+    };
+    nameLongPressTimerRef.current = window.setTimeout(() => {
+      stopNameLongPress();
+      nameLongPressAtRef.current = Date.now();
       const cur = stocks.find(s => s.id === stock.id) || stock;
       if (cur.link) {
         const finalUrl = buildAmihexinUrl(cur.link);
@@ -3548,13 +3582,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         beginRowEdit(cur);
       }
     }, 600);
-  };
-
-  const stopNameLongPress = () => {
-    if (nameLongPressTimerRef.current !== null) {
-      clearTimeout(nameLongPressTimerRef.current);
-      nameLongPressTimerRef.current = null;
-    }
   };
 
   const startEyeLongPress = (stock: StockEntry) => {
@@ -6932,13 +6959,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
                     onContextMenu={(e) => e.preventDefault()}
                     // 长按热区 = 整个单元格（名称、代码、空白处都算）
-                    onPointerDown={() => { if (editingId !== stock.id) startNameLongPress(stock); }}
-                    onPointerUp={stopNameLongPress}
-                    onPointerLeave={stopNameLongPress}
-                    onPointerCancel={stopNameLongPress}
+                    // 只在这里启动长按：取消交给 startNameLongPress 内的全局监听（位移/滚动/抬手）
+                    onPointerDown={(e) => { if (editingId !== stock.id) startNameLongPress(stock, e); }}
                     onClick={(e) => {
-                      // 长按已触发则吞掉这次 click，避免同时进入回测/打开弹窗
-                      if (nameLongPressFiredRef.current) { nameLongPressFiredRef.current = false; e.stopPropagation(); return; }
+                      // 长按已触发则吞掉紧跟的这次 click，避免同时进入回测/打开弹窗
+                      if (Date.now() - nameLongPressAtRef.current < 600) { nameLongPressAtRef.current = 0; e.stopPropagation(); return; }
                       handleStockNameClick(e, stock);
                     }}
                   >
