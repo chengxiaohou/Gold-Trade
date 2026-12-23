@@ -1145,24 +1145,34 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
   const ttlBtnRef = useRef<HTMLButtonElement>(null);
   const ttlPanelRef = useRef<HTMLDivElement>(null);
   const ttlHideTimer = useRef<number | null>(null);
-  // 长按「挂买/挂卖」徽标跳转公告链接：定时器 + 已触发标记（触发后要吃掉紧跟的 click，避免又打开有效期面板）
+  // 长按「挂买/挂卖」徽标跳转公告链接：同样用「按下 + 位移/抬手」判定，触摸与鼠标分开绑定
   const linkPressTimer = useRef<number | null>(null);
-  const linkPressFired = useRef(false);
-  const clearLinkPress = () => {
+  const linkPressAt = useRef(0);
+  const linkPressStart = useRef<{ x: number; y: number } | null>(null);
+  const linkLastTouchAt = useRef(0);
+  const stopLinkPress = () => {
     if (linkPressTimer.current != null) {
       clearTimeout(linkPressTimer.current);
       linkPressTimer.current = null;
     }
+    linkPressStart.current = null;
   };
-  const startLinkPress = () => {
+  const startLinkPress = (x: number, y: number) => {
     if (t.status !== 'pending' || !stock.link) return;
-    linkPressFired.current = false;
-    clearLinkPress();
+    if (linkPressTimer.current != null) return;
+    linkPressStart.current = { x, y };
     linkPressTimer.current = window.setTimeout(() => {
-      linkPressFired.current = true;
+      linkPressTimer.current = null;
+      linkPressStart.current = null;
+      linkPressAt.current = Date.now();
       const url = stock.link ? buildAmihexinUrl(stock.link) : '';
       if (url) openScheme(url);
     }, 500);
+  };
+  const moveLinkPress = (x: number, y: number) => {
+    const st = linkPressStart.current;
+    if (!st) return;
+    if (Math.hypot(x - st.x, y - st.y) > 12) stopLinkPress();
   };
   // 有效期面板是 body 级 portal（在宿主元素之外），宿主浮窗需据此保持打开，
   // 否则鼠标移入面板会触发宿主的 mouseleave，浮窗连同面板一起被卸载，表现为"点了没反应"
@@ -1305,16 +1315,27 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
               ref={ttlBtnRef}
               type="button"
               title={t.status === 'pending' && stock.link ? '长按打开公告链接' : undefined}
-              onPointerDown={startLinkPress}
-              onPointerUp={clearLinkPress}
-              onPointerLeave={clearLinkPress}
-              onPointerCancel={clearLinkPress}
+              style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
+              onTouchStart={(e) => {
+                linkLastTouchAt.current = Date.now();
+                const touch = e.touches[0];
+                if (touch) startLinkPress(touch.clientX, touch.clientY);
+              }}
+              onTouchMove={(e) => { const touch = e.touches[0]; if (touch) moveLinkPress(touch.clientX, touch.clientY); }}
+              onTouchEnd={stopLinkPress}
+              onTouchCancel={stopLinkPress}
+              onMouseDown={(e) => {
+                if (Date.now() - linkLastTouchAt.current < 800) return;
+                if (e.button === 0) startLinkPress(e.clientX, e.clientY);
+              }}
+              onMouseMove={(e) => moveLinkPress(e.clientX, e.clientY)}
+              onMouseUp={stopLinkPress}
               onMouseEnter={() => { if (t.status === 'pending') { clearHideTimer(); setTtlPanelOpen(true); } }}
               onMouseLeave={() => { if (t.status === 'pending') scheduleHide(); }}
               onClick={(e) => {
                 e.stopPropagation();
                 // 长按已跳转链接：本次点击只做收尾，不再切换状态/开有效期面板
-                if (linkPressFired.current) { linkPressFired.current = false; return; }
+                if (Date.now() - linkPressAt.current < 600) { linkPressAt.current = 0; return; }
                 if (t.status === 'pending') {
                   if (!ttlPanelOpen) {
                     // 未打开：打开并固定
@@ -3511,8 +3532,10 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 长按触发时刻（毫秒）：只为吞掉紧跟其后的那一次 click，600ms 后自动失效，
   // 避免「长按跳转到别的 App 后 click 没送达」把下一次正常点击也吞掉
   const nameLongPressAtRef = useRef(0);
-  // 按下后注册的全局监听清理函数（位移/滚动/抬手任一发生即取消长按）
-  const nameLongPressCleanupRef = useRef<(() => void) | null>(null);
+  // 按下起点坐标：仅用于「位移超过阈值即取消长按」
+  const nameLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  // 最近一次触摸时刻：触摸结束后浏览器还会补发一轮 mouse 事件，用它屏蔽合成的 mousedown
+  const lastTouchAtRef = useRef(0);
 
   // 操作列小眼睛：长按 600ms 把"被按这只的目标状态"套用到全部股票（点一下仍只切当前行）
   const eyeLongPressTimerRef = useRef<number | null>(null);
@@ -3543,35 +3566,20 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       clearTimeout(nameLongPressTimerRef.current);
       nameLongPressTimerRef.current = null;
     }
-    if (nameLongPressCleanupRef.current) {
-      nameLongPressCleanupRef.current();
-      nameLongPressCleanupRef.current = null;
-    }
+    nameLongPressStartRef.current = null;
   };
 
-  // 长按取消的判定不再依赖 pointerleave/pointercancel：
-  // 移动端手指按在窄单元格上轻微抖动就会触发 pointerleave，Safari 决定滚动时又会直接给 pointercancel，
-  // 两者都会把 600ms 的计时器提前清掉，表现为「长按有时候没反应」。
-  // 改为：只有位移超过阈值、页面/表格发生滚动、或抬手，才取消长按。
+  // 长按判定只用「按下 → 位移超阈值/抬手」两件事，不依赖 pointerleave / pointercancel / scroll：
+  // 移动端手指轻抖就会 pointerleave，Safari 判定滚动时会直接给 pointercancel，触摸开始时还可能伴随 scroll，
+  // 这些都会把 600ms 计时器提前清掉（表现为手机端长按完全没反应）。
+  // 触摸与鼠标分开处理（touchstart/touchmove + mousedown/mouseup），是最稳的组合。
   const NAME_LONG_PRESS_MOVE_TOLERANCE = 12;
-  const startNameLongPress = (stock: StockEntry, ev?: React.PointerEvent) => {
+  const startNameLongPress = (stock: StockEntry, x: number, y: number) => {
     if (nameLongPressTimerRef.current !== null) return;
-    const startX = ev?.clientX ?? 0;
-    const startY = ev?.clientY ?? 0;
-    const cancel = () => stopNameLongPress();
-    const onMove = (e: PointerEvent) => {
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > NAME_LONG_PRESS_MOVE_TOLERANCE) cancel();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cancel);
-    window.addEventListener('scroll', cancel, true);
-    nameLongPressCleanupRef.current = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cancel);
-      window.removeEventListener('scroll', cancel, true);
-    };
+    nameLongPressStartRef.current = { x, y };
     nameLongPressTimerRef.current = window.setTimeout(() => {
-      stopNameLongPress();
+      nameLongPressTimerRef.current = null;
+      nameLongPressStartRef.current = null;
       nameLongPressAtRef.current = Date.now();
       const cur = stocks.find(s => s.id === stock.id) || stock;
       if (cur.link) {
@@ -3582,6 +3590,12 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         beginRowEdit(cur);
       }
     }, 600);
+  };
+  // 位移超过阈值即取消（手指滑动 = 想滚动列表，不该触发长按）
+  const moveNameLongPress = (x: number, y: number) => {
+    const st = nameLongPressStartRef.current;
+    if (!st) return;
+    if (Math.hypot(x - st.x, y - st.y) > NAME_LONG_PRESS_MOVE_TOLERANCE) stopNameLongPress();
   };
 
   const startEyeLongPress = (stock: StockEntry) => {
@@ -6959,8 +6973,24 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
                     onContextMenu={(e) => e.preventDefault()}
                     // 长按热区 = 整个单元格（名称、代码、空白处都算）
-                    // 只在这里启动长按：取消交给 startNameLongPress 内的全局监听（位移/滚动/抬手）
-                    onPointerDown={(e) => { if (editingId !== stock.id) startNameLongPress(stock, e); }}
+                    // 触摸与鼠标分开绑定：移动端用 touch* 判定（比 pointer* 稳），桌面用 mouse*
+                    onTouchStart={(e) => {
+                      lastTouchAtRef.current = Date.now();
+                      if (editingId === stock.id) return;
+                      const t = e.touches[0];
+                      if (t) startNameLongPress(stock, t.clientX, t.clientY);
+                    }}
+                    onTouchMove={(e) => { const t = e.touches[0]; if (t) moveNameLongPress(t.clientX, t.clientY); }}
+                    onTouchEnd={stopNameLongPress}
+                    onTouchCancel={stopNameLongPress}
+                    onMouseDown={(e) => {
+                      // 触摸后浏览器会补发 mousedown，忽略它，避免抬手后又起一个长按计时器
+                      if (Date.now() - lastTouchAtRef.current < 800) return;
+                      if (editingId !== stock.id && e.button === 0) startNameLongPress(stock, e.clientX, e.clientY);
+                    }}
+                    onMouseMove={(e) => moveNameLongPress(e.clientX, e.clientY)}
+                    onMouseUp={stopNameLongPress}
+                    onMouseLeave={stopNameLongPress}
                     onClick={(e) => {
                       // 长按已触发则吞掉紧跟的这次 click，避免同时进入回测/打开弹窗
                       if (Date.now() - nameLongPressAtRef.current < 600) { nameLongPressAtRef.current = 0; e.stopPropagation(); return; }
