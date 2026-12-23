@@ -237,8 +237,9 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
     const onWheel = (e: WheelEvent) => {
       if (!(contentWidthRef.current > 0)) return;
       e.preventDefault();
-      // 方向取反：与用户直觉一致（横向拨动的位移方向整体反转）
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? -e.deltaX : e.deltaY;
+      // 横向手势（触控板双指左右，deltaX 占主导）保持原有方向；
+      // 其余（鼠标滚轮 / 纵向滚动）统一取反。
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? -e.deltaX : -e.deltaY;
       offsetRef.current += delta;
       normalize();
       applyTransform();

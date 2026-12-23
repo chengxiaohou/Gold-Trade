@@ -886,6 +886,49 @@ export function analyzeStandEvents(klines: BollKline[], lastDays = 5): StandEven
   return evs;
 }
 
+// ── 均线连续状态（站上 / 破位 的天数计数）──
+// 语义：以「最近一根 K 线」为准，沿时间向前数，连续满足「收盘 ≥ 均线」记为站上，
+// 「收盘 < 均线」记为破位；一旦某天不满足就停止计数。
+// 与 analyzeMarketConditions / analyzeStandEvents 的均线口径一致（同一组简单均线、同一 periods）。
+export interface MaStateDays {
+  period: number;
+  side: 'stand' | 'break';
+  days: number; // 连续天数（含当日；停牌日不在 K 线序列里，天然跳过）
+  ma: number;   // 当日该周期均线值
+}
+
+export function buildMaStateDays(klines: BollKline[] | null | undefined, upto?: number): MaStateDays[] {
+  const n = klines?.length ?? 0;
+  if (n === 0) return [];
+  const i = upto == null ? n - 1 : upto;
+  if (i < 0 || i >= n) return [];
+  const closes = klines!.map(k => k.close);
+  const out: MaStateDays[] = [];
+  for (const period of MARKET_MA_PERIODS) {
+    const ma: (number | null)[] = new Array(n).fill(null);
+    let sum = 0;
+    for (let k = 0; k < n; k++) {
+      sum += closes[k];
+      if (k >= period) sum -= closes[k - period];
+      if (k >= period - 1) ma[k] = sum / period;
+    }
+    const maNow = ma[i];
+    // 均线数据不足（次新股/历史截断）→ 该周期不参与
+    if (maNow == null) continue;
+    const side: MaStateDays['side'] = closes[i] >= maNow ? 'stand' : 'break';
+    let days = 0;
+    for (let k = i; k >= 0; k--) {
+      const m = ma[k];
+      if (m == null) break;
+      const ok = side === 'stand' ? closes[k] >= m : closes[k] < m;
+      if (!ok) break;
+      days++;
+    }
+    if (days > 0) out.push({ period, side, days, ma: maNow });
+  }
+  return out;
+}
+
 
 // ── 交易环境标签体系：趋势结构 / 量价关系 / 动能背离 / 波动率 / 综合强弱周期 ──
 // 参考 docs/行情标签体系说明书.md 实现。打分制：均线40% + 量价40% + 波动(BOLL)20%（MACD 已移除，改由每日信号展示），
@@ -1190,21 +1233,9 @@ export function buildLatestShrinkTags(
   allowVol?: boolean,      // 当日交易日 <14:30 量能未定型 → false 时跳过量能缩略
   klines?: BollKline[],    // 传入后追加超买/超卖缩略（六项指标≥4 项同侧极值）
 ): MktTag[] {
-  // 破位类事件标签（不含“修复观察”）
-  const breakTags: MktTag[] = [];
-  if (events) {
-    for (const ev of events) {
-      // 仅保留"观测窗口覆盖最新交易日"的事件标签（含当天新破位）
-      if (!ev.window.some(w => w.date === lastDate)) continue;
-      if (ev.date === lastDate) {
-        // 当天破位 → 数字 + 绿
-        breakTags.push({ key: `r-${lastDate}-${ev.period}`, text: String(ev.period), cls: ENV_SINGLE_CLS.green });
-      } else if (ev.status === 'trueBreak') {
-        // 真破位定论 → "真{period}" + 绿（假破位静默，由站上接棒）
-        breakTags.push({ key: `d-${ev.date}-${ev.period}`, text: `真${ev.period}`, cls: ENV_SINGLE_CLS.green });
-      }
-    }
-  }
+  // 站上/破位缩略：改为「连续状态 + 天数」（站上=收盘≥均线，破位=收盘<均线），
+  // 连续天数 >1 时用 ｜ 追加天数（如 5｜2、10｜8），第一天不带数字；真破位系列暂不展示。
+  const maStates = klines && klines.length > 0 ? buildMaStateDays(klines) : null;
   // 依次拼装：K线形态 → 趋势/布林 → 破位
   const tags: MktTag[] = [];
   for (const p of patterns ?? []) {
@@ -1236,14 +1267,34 @@ export function buildLatestShrinkTags(
       });
     }
   }
-  // 站上均线：当日上穿某条均线即展示；无窗口，当天完事
-  if (standEvents) {
-    for (const se of standEvents) {
-      if (se.date !== lastDate) continue;
-      tags.push({ key: `stand-${se.period}`, text: String(se.period), cls: ENV_SINGLE_CLS.red });
+  // 站上/破位（连续状态）：名称列只展示 MA5 / MA10（站5｜2 / 破10｜8）；
+  // MA20 / MA30 不在名称列出现。真破位系列暂不展示。
+  if (maStates) {
+    for (const st of maStates) {
+      if (st.period !== 5 && st.period !== 10) continue;
+      tags.push({
+        key: `ma-${st.side}-${st.period}`,
+        text: `${st.period}${st.days > 1 ? `｜${st.days}` : ''}`,
+        cls: st.side === 'stand' ? ENV_SINGLE_CLS.red : ENV_SINGLE_CLS.green,
+      });
+    }
+  } else {
+    // 没有 K 线可算状态时退回「当日事件」口径（同样只保留 5/10 日线，真破位仍不展示）
+    if (standEvents) {
+      for (const se of standEvents) {
+        if (se.date !== lastDate || (se.period !== 5 && se.period !== 10)) continue;
+        tags.push({ key: `stand-${se.period}`, text: String(se.period), cls: ENV_SINGLE_CLS.red });
+      }
+    }
+    if (events) {
+      for (const ev of events) {
+        if (!ev.window.some(w => w.date === lastDate)) continue;
+        if (ev.date === lastDate && (ev.period === 5 || ev.period === 10)) {
+          tags.push({ key: `r-${lastDate}-${ev.period}`, text: String(ev.period), cls: ENV_SINGLE_CLS.green });
+        }
+      }
     }
   }
-  tags.push(...breakTags);
   // 超买/超卖缩略：与 getDayTagSet 同一判定/阈值（六项指标命中几项就显示"N"，无最低门槛），
   // 绿"超N"=超卖、红"超N"=超买；双向冲突时只取票数多的一侧，相等则两侧都出。
   if (klines && klines.length > 0) {

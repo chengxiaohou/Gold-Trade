@@ -1088,25 +1088,22 @@ describe('buildLatestDayTags（列表页缩略展示）', () => {
 
 
 
-  it('真破位事件 → 缩略以"真"开头 + period + 绿（与破位触发日纯数字区分）', () => {
+  it('真破位系列暂时不进入缩略展示（改为破{period}+天数）', () => {
 
     const tags = buildLatestDayTags(kTrueBreak, fmt);
 
-    // 真破位缩略 "真{period}"（如"真20"），颜色绿
-
-    const want = tags.find(t => t.text.startsWith('真'));
-
-    expect(want).toBeDefined();
+    expect(tags.some(t => t.text.startsWith('真'))).toBe(false);
 
   });
 
 
 
-  it('破位/形态标签带底色 CLS', () => {
+  it('破位/站上缩略带底色 CLS，且连续天数 >1 时以 ｜N 结尾', () => {
 
     const tags = buildLatestDayTags(kTrueBreak, fmt);
 
-    const want = tags.find(t => t.text.startsWith('真'));
+    // 站上/破位缩略形如 "20"、"5+2"，均带底色
+    const want = tags.find(t => /^(\d+)(｜\d+)?$/.test(t.text));
 
     expect(want).toBeDefined();
 

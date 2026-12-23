@@ -9087,7 +9087,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         };
         // 默认选中：无指向时展示最新交易日行首枚标签（由权威 getDayTagSet 产出）
         const lastK = klines && klines.length > 0 ? klines[klines.length - 1] : null;
-        const lastDayTags: DayTag[] = lastK ? getDayTagSet(klines!, tagParams, fp, { events: events ?? [], customTags, dividendByYear, liveMode: true }) : [];
+        const lastDayTags: DayTag[] = lastK ? getDayTagSet(klines!, tagParams, fp, { events: events ?? [], customTags, dividendByYear, liveMode: true, stateMode: true }) : [];
         const defaultSel = lastDayTags.length > 0
           ? { date: lastK!.date, kind: 'daytag' as const, tagKey: lastDayTags[0].key }
           : null;
@@ -9104,7 +9104,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
           if (!klines || !selKey || selKey.kind !== 'daytag') return null;
           const pi = klines.findIndex(k => k.date === selKey.date);
           if (pi < 0) return null;
-          return getDayTagSet(klines.slice(0, pi + 1), tagParams, fp, { events: events ?? [], customTags, dividendByYear }).find(t => t.key === selKey.tagKey) ?? null;
+          return getDayTagSet(klines.slice(0, pi + 1), tagParams, fp, { events: events ?? [], customTags, dividendByYear, stateMode: true }).find(t => t.key === selKey.tagKey) ?? null;
         })();
         const explainLines: (string | { t: string; cls: string } | { seg: { t: string; cls: string }[] })[] = [];
         if (selKey && selKey.kind === 'env') {
@@ -9180,7 +9180,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
               const vStart = Math.max(0, klines.length - 10);
               for (let vi = vStart; vi < klines.length; vi++) {
                 const d = klines[vi].date;
-                const dayTags = getDayTagSet(klines.slice(0, vi + 1), tagParams, fp, { events: events ?? [], customTags, dividendByYear });
+                const dayTags = getDayTagSet(klines.slice(0, vi + 1), tagParams, fp, { events: events ?? [], customTags, dividendByYear, stateMode: true });
                 for (const t of dayTags) {
                   addChip(d, (
                     <span

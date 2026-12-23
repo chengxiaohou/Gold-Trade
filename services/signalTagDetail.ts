@@ -11,11 +11,11 @@ import { calcIndicators, countIndicatorExtremes, EXTREME_LEVELS } from './indica
 import {
   analyzeKlinePatternsAt, analyzeKlineCombo, classifyVolumeAt,
   analyzeMarketConditions, analyzeStandEvents, buildBreakExplainLines, buildStandExplainLines, volBucket,
-  analyzeUserTagRule, isTodayVolumeEligible,
+  analyzeUserTagRule, isTodayVolumeEligible, buildMaStateDays,
   PATTERN_CHIP_CLS, VOLUME5_CHIP_CLS, BREAK_CHIP_CLS,
   CHIP_CLS_RED, CHIP_SEL_RED, CHIP_CLS_INDIGO, CHIP_SEL_INDIGO, CHIP_CLS_BLUE, CHIP_SEL_BLUE,
   CHIP_CLS_GREEN, CHIP_SEL_GREEN, CHIP_CLS_SLATE, CHIP_SEL_SLATE,
-  type KlineVolume5, type MarketEvent, type StandEvent,
+  type KlineVolume5, type MarketEvent, type StandEvent, type MaStateDays,
 } from './tagAnalyzers';
 
 // cls/sel = 标签弹窗同款语义 chip 配色（单一数据源：tagAnalyzers）
@@ -74,6 +74,9 @@ export interface GetDayTagSetOptions {
   excludeExtreme?: boolean;
   /** 实时视图模式：盘中一律拦截量能（无论 K 线末根日期）；默认 false（历史/回测场景，仅"末根=今日"时卡 14:30）。 */
   liveMode?: boolean;
+  /** 展示模式（列表/弹窗 UI）：站上、破位改为「连续状态 + 天数」（站5｜2 / 破10｜8），
+   *  并暂时隐藏 真破位/假破位/观察 系列。回测不传此参数，保持原事件口径与 signalName。 */
+  stateMode?: boolean;
 }
 
 // 判定某日命中的用户自定义标签（复用 analyzeUserTagRule），逐条装配 chip
@@ -132,37 +135,77 @@ export function getDayTagSet(
     }
   }
 
-  // 破位观测态：每条均线独立事件 + 独立 3 天窗口；复用弹窗 statusChip/repairChip 的完整映射
-  const events = opts.events ?? analyzeMarketConditions(win, Math.min(10, win.length - 1));
-  for (const ev of events) {
-    const w = ev.window.findIndex(x => x.date === date);
-    if (w === -1) continue;
-    const p = ev.period;
-    // 破位触发日：window 首日恒出"破{period}"
-    if (w === 0) {
-      out.push({ key: `break-${ev.date}-${p}`, kind: 'break', label: `破${p}`, cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'event', fmt, fmtDay, fmtShort), reference: '' });
-    }
-    // 观测/定论 chip：MID（单日 window 或中间观测日或待定末日起点）→"观察{period}"；定论日 →"真/假破位{period}"
-    if (ev.window.length === 1) {
-      out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
-    } else if (w > 0 && w < ev.window.length - 1) {
-      out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
-    } else if (w === ev.window.length - 1) {
-      if (ev.status === 'confirming') {
-        out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
-      } else if (ev.status === 'trueBreak') {
-        out.push({ key: `status-${ev.date}-${p}`, kind: 'break-status', label: `真破位${p}`, cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'status', fmt, fmtDay, fmtShort), reference: '' });
+  // 站上/破位：stateMode=true（列表与弹窗 UI）按「连续状态 + 天数」产出，
+  // 并暂时隐藏真破位/假破位/观察系列；stateMode=false（回测信号匹配）保持原有事件口径，
+  // 保证回测目录里的 signalName（破5 / 真破位5 / 站5）含义不变。
+  if (opts.stateMode) {
+    const states = buildMaStateDays(win, i);
+    const detailOf = (st: MaStateDays): string[] => [
+      `${st.side === 'stand' ? '收盘 ≥' : '收盘 <'} MA${st.period}（${fmt(st.ma)}）`,
+      `已连续 ${st.days} 个交易日${st.side === 'stand' ? '站上该均线' : '位于该均线下方'}`,
+    ];
+    // 计数只针对 MA5 / MA10；MA20 / MA30 暂不计数，仍按事件日展示
+    const counted = (p: number) => p === 5 || p === 10;
+    for (const st of states) {
+      if (!counted(st.period)) continue;
+      if (st.side === 'break') {
+        out.push({
+          key: `break-state-${st.period}`, kind: 'break',
+          label: `破${st.period}${st.days > 1 ? `｜${st.days}` : ''}`,
+          cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: detailOf(st), reference: '',
+        });
+      } else {
+        out.push({
+          key: `stand-state-${st.period}`, kind: 'stand',
+          label: `站${st.period}${st.days > 1 ? `｜${st.days}` : ''}`,
+          cls: CHIP_CLS_RED, sel: CHIP_SEL_RED, detail: detailOf(st), reference: '',
+        });
       }
-      // falseBreak（3天内回到均线上方）静默结束——定论日本身就是站上事件，由站{period}替代
     }
-  }
+    // MA20 / MA30：仅在「当日跌破 / 当日上穿」时出标签（不计数，也不再出观察/真破位）
+    const restEvents = opts.events ?? analyzeMarketConditions(win, Math.min(10, win.length - 1));
+    for (const ev of restEvents) {
+      if (counted(ev.period) || ev.date !== date) continue;
+      out.push({ key: `break-${ev.date}-${ev.period}`, kind: 'break', label: `破${ev.period}`, cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'event', fmt, fmtDay, fmtShort), reference: '' });
+    }
+    const restStands = opts.standEvents ?? analyzeStandEvents(win, Math.min(10, win.length - 1));
+    for (const se of restStands) {
+      if (counted(se.period) || se.date !== date) continue;
+      out.push({ key: `stand-${date}-${se.period}`, kind: 'stand', label: `站${se.period}`, cls: CHIP_CLS_RED, sel: CHIP_SEL_RED, detail: buildStandExplainLines(se, fmt, fmtDay), reference: '' });
+    }
+  } else {
+    // 破位观测态：每条均线独立事件 + 独立 3 天窗口；复用弹窗 statusChip/repairChip 的完整映射
+    const events = opts.events ?? analyzeMarketConditions(win, Math.min(10, win.length - 1));
+    for (const ev of events) {
+      const w = ev.window.findIndex(x => x.date === date);
+      if (w === -1) continue;
+      const p = ev.period;
+      // 破位触发日：window 首日恒出"破{period}"
+      if (w === 0) {
+        out.push({ key: `break-${ev.date}-${p}`, kind: 'break', label: `破${p}`, cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'event', fmt, fmtDay, fmtShort), reference: '' });
+      }
+      // 观测/定论 chip：MID（单日 window 或中间观测日或待定末日起点）→"观察{period}"；定论日 →"真/假破位{period}"
+      if (ev.window.length === 1) {
+        out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
+      } else if (w > 0 && w < ev.window.length - 1) {
+        out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
+      } else if (w === ev.window.length - 1) {
+        if (ev.status === 'confirming') {
+          out.push({ key: `obs-${ev.date}-${p}`, kind: 'break-obs', label: `观察${p}`, cls: OBS_CHIP_CLS.cls, sel: OBS_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'repair', fmt, fmtDay, fmtShort), reference: '' });
+        } else if (ev.status === 'trueBreak') {
+          out.push({ key: `status-${ev.date}-${p}`, kind: 'break-status', label: `真破位${p}`, cls: BREAK_CHIP_CLS.cls, sel: BREAK_CHIP_CLS.sel, detail: buildBreakExplainLines(ev, 'status', fmt, fmtDay, fmtShort), reference: '' });
+        }
+        // falseBreak（3天内回到均线上方）静默结束——定论日本身就是站上事件，由站{period}替代
+      }
+    }
 
-  // 站上均线事件：当日上穿即展示，无观察窗口
-  const standEvents = opts.standEvents ?? analyzeStandEvents(win, Math.min(10, win.length - 1));
-  for (const se of standEvents) {
-    if (se.date !== date) continue;
-    const p = se.period;
-    out.push({ key: `stand-${date}-${p}`, kind: 'stand', label: `站${p}`, cls: CHIP_CLS_RED, sel: CHIP_SEL_RED, detail: buildStandExplainLines(se, fmt, fmtDay), reference: '' });
+    // 站上均线事件：当日上穿即展示，无观察窗口
+    const standEvents = opts.standEvents ?? analyzeStandEvents(win, Math.min(10, win.length - 1));
+    for (const se of standEvents) {
+      if (se.date !== date) continue;
+      const p = se.period;
+      out.push({ key: `stand-${date}-${p}`, kind: 'stand', label: `站${p}`, cls: CHIP_CLS_RED, sel: CHIP_SEL_RED, detail: buildStandExplainLines(se, fmt, fmtDay), reference: '' });
+    }
   }
 
   // 超买/超卖（指标极值投票）：KDJ(K/D/J) + RSI(6/12/24) 共 6 项，命中几项就显示"N"（1~6），不设最低票数门槛。
