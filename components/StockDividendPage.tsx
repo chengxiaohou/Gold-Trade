@@ -4322,13 +4322,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   const [expandedLogReasons, setExpandedLogReasons] = useState<Set<string>>(new Set());
 
   // 底部栏视图：请求统计 / 盈利统计（存 localStorage）
-  const getSavedBottomBarView = (): 'request' | 'profit' => {
-    try {
-      const v = localStorage.getItem('stock_bottom_bar_view');
-      return v === 'request' || v === 'profit' ? v : 'request';
-    } catch { return 'request'; }
-  };
-  const [bottomBarView, setBottomBarView] = useState<'request' | 'profit'>(getSavedBottomBarView);
+  // 底栏固定为「盈利统计」视图：请求统计已转为隐藏功能，不再从底栏切换进入
+  const [bottomBarView] = useState<'request' | 'profit'>('profit');
   // 盈利统计：周期选择 + 面板展开 + 逐日明细展开（周期/展开 存 localStorage）
   const getSavedProfitRangeMode = (): ProfitRangeMode => {
     try {
@@ -4426,10 +4421,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   };
   const [taxEnabled, setTaxEnabled] = useState<boolean>(getSavedTaxEnabled);
 
-  // 持久化到 localStorage
-  useEffect(() => {
-    try { localStorage.setItem('stock_bottom_bar_view', bottomBarView); } catch {}
-  }, [bottomBarView]);
   useEffect(() => {
     try { localStorage.setItem('stock_profit_range_mode', profitRangeMode); } catch {}
   }, [profitRangeMode]);
@@ -4541,6 +4532,35 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     return () => ro.disconnect();
   }, [showRequestStats, bottomBarView]);
 
+  // 底栏「盈利统计」按钮的长按：直接打开全屏盈利统计面板（单击仍为展开/收起）。
+  // 判定沿用移动端统一做法：只按「位移 >12px 或抬手」取消，触摸与鼠标分开绑定。
+  const barBtnTimer = useRef<number | null>(null);
+  const barBtnAt = useRef(0);
+  const barBtnStart = useRef<{ x: number; y: number } | null>(null);
+  const barBtnLastTouch = useRef(0);
+  const stopBarBtnPress = () => {
+    if (barBtnTimer.current != null) {
+      clearTimeout(barBtnTimer.current);
+      barBtnTimer.current = null;
+    }
+    barBtnStart.current = null;
+  };
+  const startBarBtnPress = (x: number, y: number) => {
+    if (barBtnTimer.current != null) return;
+    barBtnStart.current = { x, y };
+    barBtnTimer.current = window.setTimeout(() => {
+      barBtnTimer.current = null;
+      barBtnStart.current = null;
+      barBtnAt.current = Date.now();
+      setShowProfitPanel(true);
+    }, 600);
+  };
+  const moveBarBtnPress = (x: number, y: number) => {
+    const st = barBtnStart.current;
+    if (!st) return;
+    if (Math.hypot(x - st.x, y - st.y) > 12) stopBarBtnPress();
+  };
+
   // 底部栏点击空白区域切换展开/收起（交互控件点击不触发）
   const toggleBottomBar = useCallback((e: React.MouseEvent) => {
     const t = e.target as HTMLElement;
@@ -4588,6 +4608,22 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     return `${d.getFullYear()}-${m}-${day}`;
   };
   const profitRangeLabel = `${fmtShortDate(profitRange.startTs)} ~ ${fmtShortDate(profitRange.endTs)}`;
+  // 底栏展示的周期名：预设周期直接显示名字（近一月/近三月…）；
+  // 自定义时若正好是某个自然月（本月初 → 本月末），只显示「12月」（跨年时带年份），其余才给完整起止
+  const profitRangeTitle = (() => {
+    if (profitRangeMode !== 'custom') {
+      return PROFIT_RANGE_SEGS.find(seg => seg.key === profitRangeMode)?.label ?? '自定义';
+    }
+    if (profitCustomStart && profitCustomEnd) {
+      const [sy, sm, sd] = profitCustomStart.split('-').map(Number);
+      const [ey, em, ed] = profitCustomEnd.split('-').map(Number);
+      const lastDay = new Date(ey, em, 0).getDate();
+      if (sy === ey && sm === em && sd === 1 && ed === lastDay) {
+        return ey === new Date().getFullYear() ? `${em}月` : `${ey}年${em}月`;
+      }
+    }
+    return profitRangeLabel;
+  })();
 
   // 账户汇总：已投入（持仓成本） / 总资金 / 剩余 / 仓位占比（不关联现价）
   const [editingCapital, setEditingCapital] = useState(false);
@@ -9574,12 +9610,32 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         <div onClick={toggleBottomBar} className="flex items-center justify-between gap-2 h-[22px] cursor-pointer">
           <div className="flex items-center gap-3 min-w-0">
             <button
-              onClick={(e) => { e.stopPropagation(); setBottomBarView(v => (v === 'request' ? 'profit' : 'request')); }}
-              className="flex items-center gap-2 text-xs text-app-subtext hover:text-app-text transition-colors shrink-0"
-              title={bottomBarView === 'request' ? '切换到盈利统计' : '切换到请求统计'}
+              type="button"
+              title="盈利统计"
+              onTouchStart={(e) => {
+                barBtnLastTouch.current = Date.now();
+                const touch = e.touches[0];
+                if (touch) startBarBtnPress(touch.clientX, touch.clientY);
+              }}
+              onTouchMove={(e) => { const touch = e.touches[0]; if (touch) moveBarBtnPress(touch.clientX, touch.clientY); }}
+              onTouchEnd={stopBarBtnPress}
+              onTouchCancel={stopBarBtnPress}
+              onMouseDown={(e) => {
+                if (Date.now() - barBtnLastTouch.current < 800) return;
+                if (e.button === 0) startBarBtnPress(e.clientX, e.clientY);
+              }}
+              onMouseMove={(e) => moveBarBtnPress(e.clientX, e.clientY)}
+              onMouseUp={stopBarBtnPress}
+              onClick={(e) => {
+                e.stopPropagation();
+                // 长按已打开全屏面板：这次 click 只做收尾
+                if (Date.now() - barBtnAt.current < 600) { barBtnAt.current = 0; return; }
+                setShowProfitPanel(v => !v);
+              }}
+              className="flex items-center gap-2 text-[10px] text-app-subtext hover:text-app-text transition-colors shrink-0"
             >
               <BarChart3 size={14} />
-              <span>{bottomBarView === 'request' ? '请求统计' : '盈利统计'}</span>
+              <span className="font-bold">盈利统计</span>
             </button>
             {bottomBarView === 'request' ? (
               <div className="flex items-center gap-3 text-[10px] whitespace-nowrap">
@@ -9592,15 +9648,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             ) : (
               // 盈利统计视图：在底栏直接给出「当前选中周期」的已实现盈亏，避免整行留白
               <div className="flex items-center gap-3 text-[10px] whitespace-nowrap min-w-0">
-                <span className="text-app-subtext">{profitRangeLabel}</span>
-                <span className="text-app-subtext">周期已实现盈亏
+                <span className="text-app-subtext">{profitRangeTitle} 已实现盈亏
                   <span className={`font-mono font-bold ml-1 ${profitResult.total >= 0 ? 'text-brand-red' : 'text-brand-green'}`}>
                     {fmtSignedAmount(profitResult.total)}
                   </span>
                 </span>
-                {taxEnabled && profitResult.totalFees !== undefined && profitResult.totalFees > 0 && (
-                  <span className="text-app-subtext/70">税 {profitResult.totalFees.toFixed(2)}</span>
-                )}
               </div>
             )}
           </div>
