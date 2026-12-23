@@ -23,7 +23,7 @@ import type { CloudDiffItem, StocksFileStock, FinancialsIndex, DiffPathSeg, Diff
 import { HoldingState, OrderState, SimulationResult, AIAnalysisState, TradeRecord, OrderType, GithubConfig, AppSettings, StockEntry, StockSettings, BacktestStrategyPreset, DEFAULT_TAG_PARAMS } from './types';
 import { safeSetItem, freeCacheSpace } from './services/storageSafe';
 
-const APP_VERSION = 'v2.18.255';
+const APP_VERSION = 'v2.18.256';
 
 // 确认浮窗里「一个云端文件」的对比行：
 //   items      = 本地 vs 基线（上传时就是要上传的改动）

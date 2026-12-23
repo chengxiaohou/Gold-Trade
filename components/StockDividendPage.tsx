@@ -9589,7 +9589,20 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                 <span className="text-blue-400">缓存: <span className="font-medium">{requestStats.cached}</span></span>
                 <span className="text-yellow-400">进行中: <span className="font-medium">{requestStats.pending}</span></span>
               </div>
-            ) : null}
+            ) : (
+              // 盈利统计视图：在底栏直接给出「当前选中周期」的已实现盈亏，避免整行留白
+              <div className="flex items-center gap-3 text-[10px] whitespace-nowrap min-w-0">
+                <span className="text-app-subtext">{profitRangeLabel}</span>
+                <span className="text-app-subtext">周期已实现盈亏
+                  <span className={`font-mono font-bold ml-1 ${profitResult.total >= 0 ? 'text-brand-red' : 'text-brand-green'}`}>
+                    {fmtSignedAmount(profitResult.total)}
+                  </span>
+                </span>
+                {taxEnabled && profitResult.totalFees !== undefined && profitResult.totalFees > 0 && (
+                  <span className="text-app-subtext/70">税 {profitResult.totalFees.toFixed(2)}</span>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {bottomBarView === 'request' ? (<>
