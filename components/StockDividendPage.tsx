@@ -12,6 +12,7 @@ import type { TencentQuote } from '../services/tencentQuote';
 import { fetchYearlyDividends, fetchParentNetProfitBatch, fetchTotalSharesByPeriod, DividendRecord, type YearlyDividends } from '../services/dividendService';
 import { getNickname } from '../services/nicknameService';
 import { safeSetItem } from '../services/storageSafe';
+import { useLongPress } from '../hooks/useLongPress';
 import { StockAccountPage } from './StockAccountPage';
 import type { StockLedgerMap } from '../services/stockLedgerStore';
 import { calcRealizedPnlForRange, calcPositionFromTrades, calcPositionView, calcDtPnlForTrades, calcAvgPnlForTrades, calcTradeFees, tradeAmountFormula, estimatePendingSell, isEtf, roundCost, type PnlCalcMode, type DtPair } from '../services/realizedPnl';
@@ -1145,41 +1146,20 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
   const ttlBtnRef = useRef<HTMLButtonElement>(null);
   const ttlPanelRef = useRef<HTMLDivElement>(null);
   const ttlHideTimer = useRef<number | null>(null);
-  // 长按「挂买/挂卖」徽标跳转公告链接：同样用「按下 + 位移/抬手」判定，触摸与鼠标分开绑定
-  const linkPressTimer = useRef<number | null>(null);
+  // 长按「挂买/挂卖」徽标跳转公告链接（统一长按判定，见 hooks/useLongPress）
   const linkPressAt = useRef(0);
-  const linkPressStart = useRef<{ x: number; y: number } | null>(null);
-  const linkLastTouchAt = useRef(0);
-  const stopLinkPress = () => {
-    if (linkPressTimer.current != null) {
-      clearTimeout(linkPressTimer.current);
-      linkPressTimer.current = null;
-    }
-    linkPressStart.current = null;
-  };
   const fireLinkPress = () => {
-    if (linkPressTimer.current != null) {
-      clearTimeout(linkPressTimer.current);
-      linkPressTimer.current = null;
-    }
-    linkPressStart.current = null;
     // 定时器与 contextmenu 两条触发路径可能先后命中：1.5s 内只跳一次
     if (Date.now() - linkPressAt.current < 1500) return;
-    linkPressAt.current = Date.now();
     const url = stock.link ? buildAmihexinUrl(stock.link) : '';
-    if (url) openScheme(url);
+    if (!url) return;
+    linkPressAt.current = Date.now();
+    openScheme(url);
   };
-  const startLinkPress = (x: number, y: number) => {
-    if (t.status !== 'pending' || !stock.link) return;
-    if (linkPressTimer.current != null) return;
-    linkPressStart.current = { x, y };
-    linkPressTimer.current = window.setTimeout(fireLinkPress, 500);
-  };
-  const moveLinkPress = (x: number, y: number) => {
-    const st = linkPressStart.current;
-    if (!st) return;
-    if (Math.hypot(x - st.x, y - st.y) > 12) stopLinkPress();
-  };
+  const badgeLongPress = useLongPress(fireLinkPress, {
+    delay: 500,
+    enabled: () => t.status === 'pending' && !!stock.link,
+  });
   // 有效期面板是 body 级 portal（在宿主元素之外），宿主浮窗需据此保持打开，
   // 否则鼠标移入面板会触发宿主的 mouseleave，浮窗连同面板一起被卸载，表现为"点了没反应"
   useEffect(() => {
@@ -1322,31 +1302,18 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
               type="button"
               title={t.status === 'pending' && stock.link ? '长按打开公告链接' : undefined}
               style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
-              onTouchStart={(e) => {
-                linkLastTouchAt.current = Date.now();
-                const touch = e.touches[0];
-                if (touch) startLinkPress(touch.clientX, touch.clientY);
-              }}
-              onTouchMove={(e) => { const touch = e.touches[0]; if (touch) moveLinkPress(touch.clientX, touch.clientY); }}
-              onTouchEnd={stopLinkPress}
+              {...badgeLongPress.bind}
               onContextMenu={(e) => {
-                // 桌面右键：屏蔽系统菜单即可；iOS 长按约 0.5s 会派发 contextmenu，
-                // 用它兜住「定时器被系统 touchcancel 打断」的情况
+                // 桌面右键：只屏蔽系统菜单；iOS 长按会派发 contextmenu，用它兜住定时器被打断的情况
                 e.preventDefault();
-                if (Date.now() - linkLastTouchAt.current < 1200 && t.status === 'pending' && stock.link) fireLinkPress();
+                if (t.status === 'pending' && stock.link) badgeLongPress.trigger();
               }}
-              onMouseDown={(e) => {
-                if (Date.now() - linkLastTouchAt.current < 800) return;
-                if (e.button === 0) startLinkPress(e.clientX, e.clientY);
-              }}
-              onMouseMove={(e) => moveLinkPress(e.clientX, e.clientY)}
-              onMouseUp={stopLinkPress}
               onMouseEnter={() => { if (t.status === 'pending') { clearHideTimer(); setTtlPanelOpen(true); } }}
               onMouseLeave={() => { if (t.status === 'pending') scheduleHide(); }}
               onClick={(e) => {
                 e.stopPropagation();
                 // 长按已跳转链接：本次点击只做收尾，不再切换状态/开有效期面板
-                if (Date.now() - linkPressAt.current < 600) { linkPressAt.current = 0; return; }
+                if (badgeLongPress.swallowClick()) return;
                 if (t.status === 'pending') {
                   if (!ttlPanelOpen) {
                     // 未打开：打开并固定
@@ -3332,22 +3299,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   const divRateInfoRef = useRef<HTMLDivElement | null>(null);
   // 打开时单元格的垂直中心线，用于「实测高度后重新贴合单元格」的前置/后置校正
   const divRateInfoCenterRef = useRef(0);
-  // 标题长按切换页面（隐藏入口替代底部小字开关）：按住 600ms 触发，松手/移出即取消
-  const titleLongPressTimerRef = useRef<number | null>(null);
-  const cancelTitleLongPress = () => {
-    if (titleLongPressTimerRef.current) {
-      window.clearTimeout(titleLongPressTimerRef.current);
-      titleLongPressTimerRef.current = null;
-    }
-  };
-  const startTitleLongPress = () => {
-    if (!onTogglePage) return;
-    cancelTitleLongPress();
-    titleLongPressTimerRef.current = window.setTimeout(() => {
-      titleLongPressTimerRef.current = null;
-      onTogglePage();
-    }, 600);
-  };
+  // 标题长按切换页面（隐藏入口替代底部小字开关）：统一走 useLongPress
+  const titleLongPress = useLongPress(() => onTogglePage?.(), { enabled: () => !!onTogglePage });
   const divRateInfoActiveIdRef = useRef<string | undefined>(undefined);
   // 悬浮开启时：初次移入单元格的 100ms 宽限（避免鼠标路过误触发）
   const divRateHoverOpenTimerRef = useRef<number | undefined>(undefined);
@@ -3538,20 +3491,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     resetMktSel();
   };
 
-  // 股票名称文字长按：打开公告链接（点一下仍是进回测，长按才触发链接）
-  const nameLongPressTimerRef = useRef<number | null>(null);
-  // 长按触发时刻（毫秒）：只为吞掉紧跟其后的那一次 click，600ms 后自动失效，
-  // 避免「长按跳转到别的 App 后 click 没送达」把下一次正常点击也吞掉
-  const nameLongPressAtRef = useRef(0);
-  // 按下起点坐标：仅用于「位移超过阈值即取消长按」
-  const nameLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
-  // 最近一次触摸时刻：触摸结束后浏览器还会补发一轮 mouse 事件，用它屏蔽合成的 mousedown
-  const lastTouchAtRef = useRef(0);
-
   // 操作列小眼睛：长按 600ms 把"被按这只的目标状态"套用到全部股票（点一下仍只切当前行）
-  const eyeLongPressTimerRef = useRef<number | null>(null);
-  const eyeLongPressFiredRef = useRef(false);
-  const eyeLongPressStockIdRef = useRef<string | null>(null);
 
   // 行编辑（名称/链接）快照：进入编辑态时记录原始值，ESC 取消时还原，做到"不做任何修改"
   const editSnapshotRef = useRef<{ id: string; name: string; nickname?: string; link?: string } | null>(null);
@@ -3572,27 +3512,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   const cancelRowEditRef = useRef(cancelRowEdit);
   cancelRowEditRef.current = cancelRowEdit;
 
-  const stopNameLongPress = () => {
-    if (nameLongPressTimerRef.current !== null) {
-      clearTimeout(nameLongPressTimerRef.current);
-      nameLongPressTimerRef.current = null;
-    }
-    nameLongPressStartRef.current = null;
-  };
-
-  // 长按判定只用「按下 → 位移超阈值/抬手」两件事，不依赖 pointerleave / pointercancel / scroll：
-  // 移动端手指轻抖就会 pointerleave，Safari 判定滚动时会直接给 pointercancel，触摸开始时还可能伴随 scroll，
-  // 这些都会把 600ms 计时器提前清掉（表现为手机端长按完全没反应）。
-  // 触摸与鼠标分开处理（touchstart/touchmove + mousedown/mouseup），是最稳的组合。
-  const NAME_LONG_PRESS_MOVE_TOLERANCE = 12;
-  // 真正执行长按动作（有链接→跳公告；无链接→进编辑态）。定点触发，供定时器与 contextmenu 两条路径共用
-  const fireNameLongPress = (stock: StockEntry) => {
-    if (nameLongPressTimerRef.current !== null) {
-      clearTimeout(nameLongPressTimerRef.current);
-      nameLongPressTimerRef.current = null;
-    }
-    nameLongPressStartRef.current = null;
-    nameLongPressAtRef.current = Date.now();
+  // 名称列长按：有链接→跳公告；无链接→进入该行编辑态。统一走 useLongPress（不依赖 pointerleave/touchcancel）
+  const nameLongPress = useLongPress<StockEntry>((stock) => {
     const cur = stocks.find(s => s.id === stock.id) || stock;
     if (cur.link) {
       const finalUrl = buildAmihexinUrl(cur.link);
@@ -3601,52 +3522,16 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       // 没有链接：长按进入该行编辑态（可补链接/改名称）
       beginRowEdit(cur);
     }
-  };
-  const startNameLongPress = (stock: StockEntry, x: number, y: number) => {
-    if (nameLongPressTimerRef.current !== null) return;
-    nameLongPressStartRef.current = { x, y };
-    nameLongPressTimerRef.current = window.setTimeout(() => fireNameLongPress(stock), 600);
-  };
-  // 位移超过阈值即取消（手指滑动 = 想滚动列表，不该触发长按）
-  const moveNameLongPress = (x: number, y: number) => {
-    const st = nameLongPressStartRef.current;
-    if (!st) return;
-    if (Math.hypot(x - st.x, y - st.y) > NAME_LONG_PRESS_MOVE_TOLERANCE) stopNameLongPress();
-  };
+  });
 
-  const startEyeLongPress = (stock: StockEntry) => {
-    if (eyeLongPressTimerRef.current !== null) return;
-    eyeLongPressFiredRef.current = false;
-    eyeLongPressStockIdRef.current = stock.id;
+  // 小眼睛长按：把被按这只的目标状态套用到全部股票（点一下仍只切当前行）。统一走 useLongPress
+  const eyeLongPress = useLongPress<StockEntry>((stock) => {
     const nextHidden = !stock.bollHidden;
-    eyeLongPressTimerRef.current = window.setTimeout(() => {
-      eyeLongPressTimerRef.current = null;
-      eyeLongPressFiredRef.current = true;
-      // 长按：把被按这只的目标状态套用到全部股票
-      onStocksChange(stocks.map(s => ({ ...s, bollHidden: nextHidden })));
-    }, 600);
-  };
-
-  const stopEyeLongPress = () => {
-    if (eyeLongPressTimerRef.current !== null) {
-      clearTimeout(eyeLongPressTimerRef.current);
-      eyeLongPressTimerRef.current = null;
-    }
-  };
-
+    onStocksChange(stocks.map(s => ({ ...s, bollHidden: nextHidden })));
+  });
   const handleEyeClick = (stock: StockEntry) => {
-    if (eyeLongPressFiredRef.current && eyeLongPressStockIdRef.current === stock.id) {
-      // 长按已处理，拦截这次 click 的单行切换
-      eyeLongPressFiredRef.current = false;
-      eyeLongPressStockIdRef.current = null;
-      return;
-    }
-    stopEyeLongPress();
-    eyeLongPressFiredRef.current = false;
-    eyeLongPressStockIdRef.current = null;
-    onStocksChange(stocks.map(s =>
-      s.id === stock.id ? { ...s, bollHidden: !s.bollHidden } : s
-    ));
+    if (eyeLongPress.swallowClick()) return;
+    onStocksChange(stocks.map(s => (s.id === stock.id ? { ...s, bollHidden: !s.bollHidden } : s)));
   };
 
   // 精确单击股票名称文字 → 直接打开回测页面（不触发标签弹窗）
@@ -4549,33 +4434,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   }, [showRequestStats, bottomBarView]);
 
   // 底栏「盈利统计」按钮的长按：直接打开全屏盈利统计面板（单击仍为展开/收起）。
-  // 判定沿用移动端统一做法：只按「位移 >12px 或抬手」取消，触摸与鼠标分开绑定。
-  const barBtnTimer = useRef<number | null>(null);
-  const barBtnAt = useRef(0);
-  const barBtnStart = useRef<{ x: number; y: number } | null>(null);
-  const barBtnLastTouch = useRef(0);
-  const stopBarBtnPress = () => {
-    if (barBtnTimer.current != null) {
-      clearTimeout(barBtnTimer.current);
-      barBtnTimer.current = null;
-    }
-    barBtnStart.current = null;
-  };
-  const startBarBtnPress = (x: number, y: number) => {
-    if (barBtnTimer.current != null) return;
-    barBtnStart.current = { x, y };
-    barBtnTimer.current = window.setTimeout(() => {
-      barBtnTimer.current = null;
-      barBtnStart.current = null;
-      barBtnAt.current = Date.now();
-      setShowProfitPanel(true);
-    }, 600);
-  };
-  const moveBarBtnPress = (x: number, y: number) => {
-    const st = barBtnStart.current;
-    if (!st) return;
-    if (Math.hypot(x - st.x, y - st.y) > 12) stopBarBtnPress();
-  };
+  // 判定统一走 useLongPress（按钮在手机上同样存在 pointercancel/手势抢占问题）
+  const barBtnLongPress = useLongPress(() => setShowProfitPanel(true));
 
   // 底部栏点击空白区域切换展开/收起（交互控件点击不触发）
   const toggleBottomBar = useCallback((e: React.MouseEvent) => {
@@ -5032,61 +4892,44 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     return Array.from(tags).sort();
   }, [stocks]);
 
-  // 长按标签：切回「按标签排序」，并滚动定位到这只股票所在的标签位置
-  const tagLongPressTimerRef = useRef<number | null>(null);
-  const tagLongPressedRef = useRef(false);
-
-  const cancelTagLongPress = () => {
-    if (tagLongPressTimerRef.current !== null) {
-      window.clearTimeout(tagLongPressTimerRef.current);
-      tagLongPressTimerRef.current = null;
-    }
-  };
-
-  const startTagLongPress = (stock: StockEntry) => {
-    if (tagLongPressTimerRef.current !== null) return;
-    tagLongPressedRef.current = false;
-    tagLongPressTimerRef.current = window.setTimeout(() => {
-      tagLongPressTimerRef.current = null;
-      tagLongPressedRef.current = true;
-      if (sortMode !== 'tag') onSortModeChange?.('tag');
-      // 无论是否已在标签排序，都强制刷新冻结签名，确保真的按标签重排一次
-      setSortNonce(n => n + 1);
-      // 排序切换后等列表重排完成，再把「该标签组的第一只股票」贴到内容区首行
-      window.setTimeout(() => {
-        const row = document.querySelector<HTMLElement>(`[data-stock-row="${stock.id}"]`);
-        if (!row) return;
-        const tagKey = stock.tag || '';
-        // 同标签分组的第一行：长按组内任意一只都定位到组首
-        const groupHead = Array.from(row.parentElement?.children ?? []).find(
-          el => (el as HTMLElement).dataset?.stockTag === tagKey,
-        ) as HTMLElement | undefined;
-        const target = groupHead ?? row;
-        // 找到最近的可滚动容器，按容器顶部对齐计算目标 scrollTop
-        let scroller = target.parentElement;
-        while (scroller && scroller !== document.body) {
-          const oy = getComputedStyle(scroller).overflowY;
-          if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight) break;
-          scroller = scroller.parentElement;
-        }
-        if (scroller && scroller !== document.body) {
-          const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-          // 顶部有 sticky 表头，对齐时要让出表头高度，否则组首会被表头盖住
-          const headH = scroller.querySelector<HTMLElement>('thead')?.offsetHeight ?? 0;
-          const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-          // 优先把组首顶到内容区首行；下方剩余空间不足时会被 clamp 到最底部（即例外情形）
-          scroller.scrollTo({ top: Math.min(Math.max(0, top - headH), maxScroll), behavior: 'smooth' });
-        } else {
-          target.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        }
-      }, 80);
-    }, 350);
-  };
+  // 标签列长按：切到标签排序并定位到该股所在标签组。统一走 useLongPress（延长等待，避开单击编辑）
+  const tagLongPress = useLongPress<StockEntry>((stock) => {
+    if (sortMode !== 'tag') onSortModeChange?.('tag');
+    // 无论是否已在标签排序，都强制刷新冻结签名，确保真的按标签重排一次
+    setSortNonce(n => n + 1);
+    // 排序切换后等列表重排完成，再把「该标签组的第一只股票」贴到内容区首行
+    window.setTimeout(() => {
+      const row = document.querySelector<HTMLElement>(`[data-stock-row="${stock.id}"]`);
+      if (!row) return;
+      const tagKey = stock.tag || '';
+      // 同标签分组的第一行：长按组内任意一只都定位到组首
+      const groupHead = Array.from(row.parentElement?.children ?? []).find(
+        el => (el as HTMLElement).dataset?.stockTag === tagKey,
+      ) as HTMLElement | undefined;
+      const target = groupHead ?? row;
+      // 找到最近的可滚动容器，按容器顶部对齐计算目标 scrollTop
+      let scroller = target.parentElement;
+      while (scroller && scroller !== document.body) {
+        const oy = getComputedStyle(scroller).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight) break;
+        scroller = scroller.parentElement;
+      }
+      if (scroller && scroller !== document.body) {
+        const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        // 顶部有 sticky 表头，对齐时要让出表头高度，否则组首会被表头盖住
+        const headH = scroller.querySelector<HTMLElement>('thead')?.offsetHeight ?? 0;
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        // 优先把组首顶到内容区首行；下方剩余空间不足时会被 clamp 到最底部（即例外情形）
+        scroller.scrollTo({ top: Math.min(Math.max(0, top - headH), maxScroll), behavior: 'smooth' });
+      } else {
+        target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }
+    }, 80);
+  }, { delay: 350 });
 
   // 长按触发后吞掉随后的 click，避免同时弹出标签编辑浮窗
   const handleTagClick = (e: React.MouseEvent, id: string) => {
-    if (tagLongPressedRef.current) {
-      tagLongPressedRef.current = false;
+    if (tagLongPress.swallowClick()) {
       e.stopPropagation();
       return;
     }
@@ -5299,8 +5142,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 自动刷新：仅盘中（isTradingHours 命中交易时段）每 interval 秒刷新一次；
   // 收盘/未开盘/午休时段直接停止。自动模式下按钮图标持续旋转并显示主题色，区别于手动加载。
   const [autoRefreshOn, setAutoRefreshOn] = useState(false);
-  const autoHoldTimer = useRef<number | null>(null); // 长按 600ms 判定定时器
-  const autoFired = useRef(false);                   // 长按已触发，吞掉随后的 click 以免误取消
   const autoTimer = useRef<number | null>(null);     // 自动刷新 interval
   const autoInFlight = useRef(false);                // 防止自动刷新 tick 之间/与手动并发
   const refreshAllRef = useRef(handleRefreshAll);    // 始终持有最新的 handleRefreshAll
@@ -5342,25 +5183,14 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     if (histDate) setAutoRefreshOn(false);
   }, [histDate]);
 
-  // 长按进入自动刷新的手势状态：按下后 600ms 未抬起/未移出则触发
-  // 热区是整个「价格/涨跌幅」表头单元格（含时间文字与刷新按钮），不再局限于小按钮
-  const startAutoHold = () => {
-    if (autoRefreshOn) return; // 自动模式下左键为取消，不进长按
-    if (autoHoldTimer.current !== null) return; // 已有计时（指针在单元格内移动不重复起表）
-    autoFired.current = false;
-    autoHoldTimer.current = window.setTimeout(() => {
-      autoHoldTimer.current = null;
-      autoFired.current = true;
-      setAutoRefreshOn(true);
-    }, 600);
-  };
-  const cancelAutoHold = () => {
-    if (autoHoldTimer.current) { clearTimeout(autoHoldTimer.current); autoHoldTimer.current = null; }
-  };
+  // 长按进入自动刷新：热区是整个「价格/涨跌幅」表头单元格（含时间文字与刷新按钮）
+  // 判定统一走 useLongPress（不依赖 pointerleave/pointercancel，移动端更稳）
+  const autoHold = useLongPress(() => setAutoRefreshOn(true), {
+    enabled: () => !autoRefreshOn, // 自动模式下左键为取消，不进长按
+  });
   // 长按已触发时，吞掉松手后的这次 click，避免误触发单元格内的点击（切历史日/取消自动刷新）
   const guardAutoHoldClick = (e: React.MouseEvent) => {
-    if (!autoFired.current) return false;
-    autoFired.current = false;
+    if (!autoHold.swallowClick()) return false;
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -6574,11 +6404,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
           <div className={`flex items-baseline gap-3 pb-2 ${showTicker ? 'flex-1 min-w-0' : 'shrink-0'}`}>
             <h1
               ref={capitalHeaderTitleRef}
-              onPointerDown={startTitleLongPress}
-              onPointerUp={cancelTitleLongPress}
-              onPointerLeave={cancelTitleLongPress}
-              onPointerCancel={cancelTitleLongPress}
-              onContextMenu={(e) => e.preventDefault()}
+              {...titleLongPress.bind}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                titleLongPress.trigger();
+              }}
               className={`text-2xl md:text-3xl font-bold tracking-wide whitespace-nowrap select-none ${showTicker ? 'hidden sm:block' : ''} ${import.meta.env.DEV ? 'text-orange-400' : 'text-app-subtext'}`}
             >股息率{import.meta.env.DEV ? ' debug' : ''}</h1>
             {/* 滚动播报条：与资金概况互斥，占用同一块空间 */}
@@ -6896,12 +6726,12 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                   </th>}
                 {(cols.includes('price') || cols.includes('changePercent')) && <th colSpan={(cols.includes('price') ? 1 : 0) + (cols.includes('changePercent') ? 1 : 0)} className="px-1 py-1 text-center text-[10px] font-bold text-app-subtext bg-app-input border-b border-app-border border-r border-app-border whitespace-nowrap select-none"
                     // 长按热区扩大到整个单元格：在时间文字或按钮上按下都能进入自动刷新
-                    onPointerDown={startAutoHold}
-                    onPointerUp={cancelAutoHold}
-                    onPointerLeave={cancelAutoHold}
-                    onPointerCancel={cancelAutoHold}
+                    {...autoHold.bind}
                     onClick={guardAutoHoldClick}
-                    onContextMenu={(e) => e.preventDefault()}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      if (!autoRefreshOn) autoHold.trigger();
+                    }}
                     style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
                   >
                     <div className="flex items-center justify-center gap-1 translate-x-[10px]">
@@ -6993,11 +6823,13 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     className={`px-1 py-1.5 align-middle sticky left-0 z-20 ${hasOpenPopup(stock.id) ? 'bg-app-hover' : 'bg-app-card'} group-hover:bg-app-hover cursor-pointer touch-none select-none border-r border-app-border transition-colors`}
                     // 长按热区扩大到整个单元格；同时禁用长按选中文字/系统菜单（移动端与长按事件冲突）
                     style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
-                    onContextMenu={(e) => e.preventDefault()}
-                    onPointerDown={() => startTagLongPress(stock)}
-                    onPointerUp={cancelTagLongPress}
-                    onPointerLeave={cancelTagLongPress}
-                    onPointerCancel={cancelTagLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      // iOS 长按约 0.5s 会派发 contextmenu：作为第二条触发路径兜底
+                      tagLongPress.trigger(stock);
+                    }}
+                    // 长按热区 = 整个单元格；判定统一走 useLongPress（不依赖 leave/cancel）
+                    {...tagLongPress.bindWith(stock)}
                     onClick={(e) => handleTagClick(e, stock.id)}
                   >
                     <div 
@@ -7026,31 +6858,15 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     onContextMenu={(e) => {
                       // 桌面右键：只屏蔽系统菜单，不触发长按动作
                       e.preventDefault();
-                      // iOS 长按约 0.5s 会派发 contextmenu：用它作为第二条触发路径，
-                      // 即使系统的 touchcancel 把计时器打断，长按也能生效
-                      if (Date.now() - lastTouchAtRef.current < 1200 && editingId !== stock.id) fireNameLongPress(stock);
+                      // iOS 长按约 0.5s 会派发 contextmenu：作为第二条触发路径兜底
+                      if (editingId !== stock.id) nameLongPress.trigger();
                     }}
-                    // 长按热区 = 整个单元格（名称、代码、空白处都算）
-                    // 触摸与鼠标分开绑定：移动端用 touch* 判定（比 pointer* 稳），桌面用 mouse*
-                    onTouchStart={(e) => {
-                      lastTouchAtRef.current = Date.now();
-                      if (editingId === stock.id) return;
-                      const t = e.touches[0];
-                      if (t) startNameLongPress(stock, t.clientX, t.clientY);
-                    }}
-                    onTouchMove={(e) => { const t = e.touches[0]; if (t) moveNameLongPress(t.clientX, t.clientY); }}
-                    onTouchEnd={stopNameLongPress}
-                    onMouseDown={(e) => {
-                      // 触摸后浏览器会补发 mousedown，忽略它，避免抬手后又起一个长按计时器
-                      if (Date.now() - lastTouchAtRef.current < 800) return;
-                      if (editingId !== stock.id && e.button === 0) startNameLongPress(stock, e.clientX, e.clientY);
-                    }}
-                    onMouseMove={(e) => moveNameLongPress(e.clientX, e.clientY)}
-                    onMouseUp={stopNameLongPress}
-                    onMouseLeave={stopNameLongPress}
+                    // 长按热区 = 整个单元格（名称、代码、空白处都算）；判定统一走 useLongPress
+                    {...nameLongPress.bindWith(stock)}
                     onClick={(e) => {
+                      if (editingId === stock.id) return;
                       // 长按已触发则吞掉紧跟的这次 click，避免同时进入回测/打开弹窗
-                      if (Date.now() - nameLongPressAtRef.current < 600) { nameLongPressAtRef.current = 0; e.stopPropagation(); return; }
+                      if (nameLongPress.swallowClick()) { e.stopPropagation(); return; }
                       handleStockNameClick(e, stock);
                     }}
                   >
@@ -7514,14 +7330,15 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                           e.stopPropagation();
                           handleEyeClick(stock);
                         }}
+                        {...eyeLongPress.bindWith(stock)}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
-                          startEyeLongPress(stock);
+                          eyeLongPress.bindWith(stock).onPointerDown(e);
                         }}
-                        onPointerUp={stopEyeLongPress}
-                        onPointerLeave={stopEyeLongPress}
-                        onPointerCancel={stopEyeLongPress}
-                        onContextMenu={(e) => e.preventDefault()}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          eyeLongPress.trigger();
+                        }}
                         className={`p-0.5 rounded transition-colors select-none ${stock.bollHidden ? 'text-gray-500 hover:text-app-text' : 'text-app-subtext hover:text-app-text'}`}
                         title={`${stock.bollHidden ? '显示布林线' : '隐藏布林线'}（长按切换全部）`}
                       >
@@ -9633,24 +9450,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             <button
               type="button"
               title="盈利统计"
-              onTouchStart={(e) => {
-                barBtnLastTouch.current = Date.now();
-                const touch = e.touches[0];
-                if (touch) startBarBtnPress(touch.clientX, touch.clientY);
-              }}
-              onTouchMove={(e) => { const touch = e.touches[0]; if (touch) moveBarBtnPress(touch.clientX, touch.clientY); }}
-              onTouchEnd={stopBarBtnPress}
-              onTouchCancel={stopBarBtnPress}
-              onMouseDown={(e) => {
-                if (Date.now() - barBtnLastTouch.current < 800) return;
-                if (e.button === 0) startBarBtnPress(e.clientX, e.clientY);
-              }}
-              onMouseMove={(e) => moveBarBtnPress(e.clientX, e.clientY)}
-              onMouseUp={stopBarBtnPress}
+              {...barBtnLongPress.bind}
               onClick={(e) => {
                 e.stopPropagation();
                 // 长按已打开全屏面板：这次 click 只做收尾
-                if (Date.now() - barBtnAt.current < 600) { barBtnAt.current = 0; return; }
+                if (barBtnLongPress.swallowClick()) return;
                 setShowProfitPanel(v => !v);
               }}
               className="flex items-center gap-2 text-[10px] text-app-subtext hover:text-app-text transition-colors shrink-0"

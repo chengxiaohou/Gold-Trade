@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { bollBandLabel, buildBollBandTextParts } from '../services/bollService';
+import { useLongPress } from '../hooks/useLongPress';
 import type { BollBandInfo, BollPeriod, BollStreakExplain, BollStreakStep } from '../services/bollService';
 
 /**
@@ -69,9 +70,6 @@ const BollStreakTip: React.FC<Props> = ({ explain, pos, period, fmtPrice, childr
   const scrollRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLSpanElement>(null);
   const rafRef = useRef<number | null>(null);
-  const pressTimerRef = useRef<number | null>(null);
-  /** 长按是否已触发：用于拦截随后的 click，避免同时打开 BOLL 弹窗 */
-  const longPressFiredRef = useRef(false);
   /** 浮窗是否已固定（固定后点击外部收起） */
   const pinnedRef = useRef(false);
 
@@ -217,39 +215,21 @@ const BollStreakTip: React.FC<Props> = ({ explain, pos, period, fmtPrice, childr
     });
   };
 
-  const cancelPressTimer = () => {
-    if (pressTimerRef.current !== null) {
-      clearTimeout(pressTimerRef.current);
-      pressTimerRef.current = null;
-    }
-  };
-
-  // 长按 600ms 出现并固定（与页面既有长按约定同值）
-  const startLongPress = () => {
+  // 长按 600ms 出现并固定；已固定时再次长按收起。判定统一走 useLongPress（移动端不依赖 leave/cancel）
+  const streakLongPress = useLongPress(() => {
     if (pinnedRef.current) {
-      // 已固定：再次按下直接收起，并拦截随后的 click（避免同时打开 BOLL 弹窗）
       pinnedRef.current = false;
-      longPressFiredRef.current = true;
       hide();
       return;
     }
-    if (pressTimerRef.current !== null) return;
-    longPressFiredRef.current = false;
-    pressTimerRef.current = window.setTimeout(() => {
-      pressTimerRef.current = null;
-      longPressFiredRef.current = true;
-      pinnedRef.current = true;
-      requestShowAt();
-    }, 600);
-  };
+    pinnedRef.current = true;
+    requestShowAt();
+  });
 
   // 长按触发后拦截随后的 click。注意：本组件不阻止单元格自身的 onClick（短按仍打开 BOLL 弹窗），
   // 仅当长按已触发时截断，避免一次操作同时弹两个浮层。
   const guardLongPressClick = (e: React.MouseEvent) => {
-    if (longPressFiredRef.current) {
-      longPressFiredRef.current = false;
-      e.stopPropagation();
-    }
+    if (streakLongPress.swallowClick()) e.stopPropagation();
   };
 
   // 全局点外部收起已固定的浮窗；ESC 同样收起
@@ -260,7 +240,7 @@ const BollStreakTip: React.FC<Props> = ({ explain, pos, period, fmtPrice, childr
       const c = containerRef.current;
       const tr = triggerRef.current;
       if (c && c.contains(t)) return;
-      if (tr && tr.contains(t)) return; // 触发器由 startLongPress 自行收起
+      if (tr && tr.contains(t)) return; // 触发器由长按自身收起
       pinnedRef.current = false;
       hide();
     };
@@ -276,7 +256,6 @@ const BollStreakTip: React.FC<Props> = ({ explain, pos, period, fmtPrice, childr
       window.removeEventListener('mousedown', onGlobalDown);
       window.removeEventListener('touchstart', onGlobalDown);
       window.removeEventListener('keydown', onKeyDown);
-      cancelPressTimer();
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
   }, []);
@@ -286,10 +265,7 @@ const BollStreakTip: React.FC<Props> = ({ explain, pos, period, fmtPrice, childr
       <span
         ref={triggerRef}
         className="flex flex-col items-center w-full select-none"
-        onPointerDown={startLongPress}
-        onPointerUp={cancelPressTimer}
-        onPointerLeave={cancelPressTimer}
-        onPointerCancel={cancelPressTimer}
+        {...streakLongPress.bind}
         onClick={guardLongPressClick}
       >
         {children}

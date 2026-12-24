@@ -888,6 +888,8 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
     const LONG_PRESS_MS = 500;
     let pressTimer: number | undefined;
     let pressStartX = 0, pressStartY = 0;
+    let pressMoved = false;
+    let pressDownAt = 0;
     let suppressNextClick = false;
     const clearPress = () => {
       if (pressTimer !== undefined) { window.clearTimeout(pressTimer); pressTimer = undefined; }
@@ -911,37 +913,51 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
       }
       return raw;
     };
+    // 长按达成：以按下点为价格召唤交易弹窗（上方挂卖、下方挂买）
+    const firePress = () => {
+      if (!seriesRef.current) return;
+      const price = priceAtClientY(pressStartY);
+      if (price == null) return;
+      const lastClose = klinesRef.current?.length ? klinesRef.current[klinesRef.current.length - 1].close : 0;
+      const refPrice = stock.price > 0 ? stock.price : lastClose;
+      if (!(refPrice > 0)) return;
+      const side: 'buy' | 'sell' = price >= refPrice ? 'sell' : 'buy';
+      // 长按已触发：抑制松手时被当作点击（否则会误固定行情浮窗）
+      suppressNextClick = true;
+      quickTradeRef.current?.(side, price, pressStartX, pressStartY);
+    };
     const onPressDown = (e: PointerEvent) => {
       // 交易弹窗已打开时，长按交给"取价"逻辑处理：不能再召唤一个新的交易弹窗（否则长按会把它挪到别处）
       if (e.button !== 0 || !quickTradeRef.current || priceProbeEnabledRef.current) return;
       clearPress();
       pressStartX = e.clientX;
       pressStartY = e.clientY;
-      const down = { clientX: e.clientX, clientY: e.clientY };
+      pressMoved = false;
+      pressDownAt = Date.now();
       pressTimer = window.setTimeout(() => {
         pressTimer = undefined;
-        if (!seriesRef.current) return;
-        const price = priceAtClientY(down.clientY);
-        if (price == null) return;
-        const lastClose = klinesRef.current?.length ? klinesRef.current[klinesRef.current.length - 1].close : 0;
-        const refPrice = stock.price > 0 ? stock.price : lastClose;
-        if (!(refPrice > 0)) return;
-        // 上方挂卖、下方挂买（与现价相等时按挂卖处理）
-        const side: 'buy' | 'sell' = price >= refPrice ? 'sell' : 'buy';
-        // 长按已触发：抑制松手时被当作点击（否则会误固定行情浮窗）
-        suppressNextClick = true;
-        quickTradeRef.current?.(side, price, down.clientX, down.clientY);
+        firePress();
       }, LONG_PRESS_MS);
     };
     const onPressMove = (e: PointerEvent) => {
       if (pressTimer === undefined) return;
-      if (Math.abs(e.clientX - pressStartX) > 6 || Math.abs(e.clientY - pressStartY) > 6) clearPress();
+      if (Math.abs(e.clientX - pressStartX) > 6 || Math.abs(e.clientY - pressStartY) > 6) {
+        pressMoved = true;
+        clearPress();
+      }
     };
     const onPressEnd = () => clearPress();
+    // 抬手补触发：移动端定时器可能被节流，按住够久但定时器没跑时，在抬手瞬间补一次
+    const onPressUp = () => {
+      if (pressTimer !== undefined && !pressMoved && Date.now() - pressDownAt >= LONG_PRESS_MS - 40) {
+        pressTimer = undefined;
+        firePress();
+      }
+      clearPress();
+    };
     el.addEventListener('pointerdown', onPressDown);
     window.addEventListener('pointermove', onPressMove);
-    window.addEventListener('pointerup', onPressEnd);
-    window.addEventListener('pointercancel', onPressEnd);
+    window.addEventListener('pointerup', onPressUp);
     window.addEventListener('wheel', onPressEnd, { passive: true });
 
     // —— 交易弹窗取价：把光标所在的 Y 轴价格实时回填到挂单价格 ——
@@ -1103,8 +1119,7 @@ export function BacktestModal({ stock, onClose, onPresetsDirty, tagParams, custo
       clearPress();
       el.removeEventListener('pointerdown', onPressDown);
       window.removeEventListener('pointermove', onPressMove);
-      window.removeEventListener('pointerup', onPressEnd);
-      window.removeEventListener('pointercancel', onPressEnd);
+      window.removeEventListener('pointerup', onPressUp);
       window.removeEventListener('wheel', onPressEnd);
       el.removeEventListener('pointerdown', onProbeDown);
       window.removeEventListener('pointermove', onProbeMove);

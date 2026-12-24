@@ -22,8 +22,9 @@ import { mergeCloudStocks, buildUploadStocks, stripStockPriceCache, splitFinanci
 import type { CloudDiffItem, StocksFileStock, FinancialsIndex, DiffPathSeg, DiffDiscard } from './services/stockSync';
 import { HoldingState, OrderState, SimulationResult, AIAnalysisState, TradeRecord, OrderType, GithubConfig, AppSettings, StockEntry, StockSettings, BacktestStrategyPreset, DEFAULT_TAG_PARAMS } from './types';
 import { safeSetItem, freeCacheSpace } from './services/storageSafe';
+import { useLongPress } from './hooks/useLongPress';
 
-const APP_VERSION = 'v2.18.258';
+const APP_VERSION = 'v2.18.259';
 
 // 确认浮窗里「一个云端文件」的对比行：
 //   items      = 本地 vs 基线（上传时就是要上传的改动）
@@ -273,21 +274,8 @@ export default function App() {
     setCurrentPage(prev => prev === 'gold' ? 'stocks' : 'gold');
   };
 
-  // 标题长按切换页面（黄金页入口）：按住 600ms 触发，松手/移出即取消
-  const titleLongPressTimerRef = useRef<number | null>(null);
-  const cancelTitleLongPress = () => {
-    if (titleLongPressTimerRef.current) {
-      window.clearTimeout(titleLongPressTimerRef.current);
-      titleLongPressTimerRef.current = null;
-    }
-  };
-  const startTitleLongPress = () => {
-    cancelTitleLongPress();
-    titleLongPressTimerRef.current = window.setTimeout(() => {
-      titleLongPressTimerRef.current = null;
-      togglePage();
-    }, 600);
-  };
+  // 标题长按切换页面（黄金页入口）：判定统一走 useLongPress（移动端不依赖 leave/cancel）
+  const titleLongPress = useLongPress(() => togglePage());
 
   // --- Stock State ---
   const [stocks, setStocks] = useState<StockEntry[]>(() => {
@@ -2638,10 +2626,7 @@ export default function App() {
         {currentPage === 'gold' && (
         <header className="mb-6 flex items-end justify-between gap-4">
           <h1
-            onPointerDown={startTitleLongPress}
-            onPointerUp={cancelTitleLongPress}
-            onPointerLeave={cancelTitleLongPress}
-            onPointerCancel={cancelTitleLongPress}
+            {...titleLongPress.bind}
             onContextMenu={(e) => e.preventDefault()}
             className={`text-3xl font-bold tracking-wide select-none ${import.meta.env.DEV ? 'text-orange-400' : 'text-app-subtext'}`}
           >黄金交易模拟{import.meta.env.DEV ? ' debug' : ''}</h1>
