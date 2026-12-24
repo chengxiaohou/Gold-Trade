@@ -93,6 +93,7 @@ const MA_SPECS: Array<{ period: number; color: string; label: string }> = [
   { period: 30, color: '#33AAFF', label: 'MA30' },
   { period: 60, color: '#A05030', label: 'MA60' },
   { period: 120, color: '#30BB88', label: 'MA120' },
+  { period: 200, color: '#B388FF', label: 'MA200' },
   { period: 250, color: '#FF8899', label: 'MA250' },
 ];
 

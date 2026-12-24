@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Plus, X, RefreshCw, Edit2, Check, TrendingUp, TrendingDown, Settings, CloudDownload, CloudUpload, Moon, Sun, Trash2, GripVertical, GripHorizontal, RotateCcw, Eye, EyeOff, Download, Upload, BarChart3, ChevronDown, UnfoldVertical, FoldVertical, Copy, ArrowLeftRight, Link, SquarePen, AlertTriangle, Megaphone, Lock } from 'lucide-react';
 import { LineChart, ComposedChart, Line, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, ReferenceDot } from 'recharts';
 import { StockEntry, DividendRateColorRange, StockSettings, StockTrade, ApiSource, TagParams, DEFAULT_TAG_PARAMS, UserTagRule } from '../types';
-import { classifyBollBandDisplay, explainBollBandStreak, getBollPosition, bollBandLabel, buildBollBandTextParts, getBollCacheTimestamps } from '../services/bollService';
+import { classifyBollBandDisplay, explainBollBandStreak, getBollPosition, bollBandLabel, buildBollBandTextParts, getBollCacheTimestamps, maFromKlines } from '../services/bollService';
 import type { BollData, BollPeriod, BollAdjust, BollKline, BollBandInfo, BollStreakExplain } from '../services/bollService';
 import { isStockPriceFresh, isTradingHours, getDynamicCacheTTL, formatDuration, formatTimePart, formatCacheTime, setBollFullFetchTime, getBollFullFetchTime, getCacheExpiryPoint, getLastTradingClose } from '../services/cacheService';
 import { priceBureau, setBollDivergenceHandler } from '../services/priceBureau';
@@ -3042,13 +3042,14 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       { key: 'mid', label: '中' },
       { key: 'lower', label: '下' },
     ];
-    const maKeys: { key: 'ma5' | 'ma10' | 'ma20' | 'ma30' | 'ma60' | 'ma120' | 'ma250' | 'ma500'; label: string }[] = [
+    const maKeys: { key: 'ma5' | 'ma10' | 'ma20' | 'ma30' | 'ma60' | 'ma120' | 'ma200' | 'ma250' | 'ma500'; label: string }[] = [
       { key: 'ma5', label: '5' },
       { key: 'ma10', label: '10' },
       { key: 'ma20', label: '20' },
       { key: 'ma30', label: '30' },
       { key: 'ma60', label: '60' },
       { key: 'ma120', label: '120' },
+      { key: 'ma200', label: '200' },
       { key: 'ma250', label: '250' },
       { key: 'ma500', label: '500' },
     ];
@@ -3095,7 +3096,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       }
       if (data.ma) {
         for (const m of maKeys) {
-          const v = data.ma[m.key] as number | null | undefined;
+          // ma200 是后加字段：旧缓存没有时用该周期的 K 线现算一次，避免刚升级后这一档缺失
+          const v = data.ma[m.key] ?? (m.key === 'ma200' ? maFromKlines(data.klines, 200) : null);
           if (v != null) all.push({ price: v, name: `${period}${m.label}` });
         }
       }
@@ -3109,14 +3111,14 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
     // 彩虹色（红橙黄绿青蓝紫）用于「日5」~「日250」标题；日500 不着色（保持默认灰）
     const maRainbow: Record<string, string> = {
       '5': '#ef4444', '10': '#f97316', '20': '#facc15',
-      '30': '#22c55e', '60': '#06b6d4', '120': '#3b82f6', '250': '#8b5cf6',
+      '30': '#22c55e', '60': '#06b6d4', '120': '#3b82f6', '200': '#6366f1', '250': '#8b5cf6',
     };
-    // 透明度按周期统一：凡是周均线 → 0.8，凡是月均线 → 0.6；日250/日500 → 0.6；BOLL 三轨不加透明度
+    // 透明度按周期统一：凡是周均线 → 0.8，凡是月均线 → 0.6；日200/日250/日500 → 0.6；BOLL 三轨不加透明度
     const opacityForName = (name: string) => {
       if (/^(日|周|月)(上|中|下)$/.test(name)) return undefined;
       if (name.startsWith('周')) return 0.8;
       if (name.startsWith('月')) return 0.6;
-      if (/^日(250|500)$/.test(name)) return 0.6;
+      if (/^日(200|250|500)$/.test(name)) return 0.6;
       return undefined;
     };
     const colorForName = (name: string) => {

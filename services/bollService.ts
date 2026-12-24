@@ -142,7 +142,8 @@ export interface BollData {
   mid: number;
   lower: number;
   close: number;
-  ma?: { ma5: number | null; ma10: number | null; ma20: number | null; ma30: number | null; ma60: number | null; ma120: number | null; ma250: number | null; ma500: number | null };
+  // ma200 为后加项：旧缓存里没有该字段，读取侧需按缺失处理（可用 klines 现算兜底）
+  ma?: { ma5: number | null; ma10: number | null; ma20: number | null; ma30: number | null; ma60: number | null; ma120: number | null; ma200?: number | null; ma250: number | null; ma500: number | null };
   date: string;
   fetchedAt: number;
   rangeCount: number;
@@ -435,6 +436,12 @@ function computeMa(closes: number[], period: number): number | null {
   return Math.round((slice.reduce((a, b) => a + b, 0) / period) * 1000) / 1000;
 }
 
+// 从 K 线现算某周期均线：用于旧缓存（没有 ma200 字段）的读取兜底
+export function maFromKlines(klines: BollKline[] | null | undefined, period: number): number | null {
+  if (!klines || klines.length < period) return null;
+  return computeMa(klines.map(k => k.close), period);
+}
+
 function computeMAs(closes: number[]) {
   return {
     ma5: computeMa(closes, 5),
@@ -443,6 +450,7 @@ function computeMAs(closes: number[]) {
     ma30: computeMa(closes, 30),
     ma60: computeMa(closes, 60),
     ma120: computeMa(closes, 120),
+    ma200: computeMa(closes, 200),
     ma250: computeMa(closes, 250),
     ma500: computeMa(closes, 500),
   };
