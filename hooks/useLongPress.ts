@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef } from 'react';
 //   一旦据此清表，表现就是「按住半天毫无反应」。真正的滚动/抬手由位移与 window 抬手事件兜住。
 //   兜底：抬手时若已按住足够久（定时器可能被移动端节流、或元件中途被重渲染），就在抬手瞬间补触发一次，
 //   保证「按住不放再松手」一定能生效。
+//   另：需要「自定义协议跳转」等必须发生在用户手势里的动作，用 fireOnRelease —— 定时器只武装，动作在抬手事件里执行。
 interface LongPressOptions {
   /** 长按触发前的等待时间（默认 600ms） */
   delay?: number;
@@ -16,13 +17,22 @@ interface LongPressOptions {
   tolerance?: number;
   /** 按下时是否允许起表（如自动刷新已开启时不再触发） */
   enabled?: () => boolean;
+  /**
+   * 抬手补触发：专给「自定义协议跳转」这类必须发生在可信用户手势里的动作。
+   * 到点照常触发一次（电脑上按住到点即生效，与旧行为一致）；
+   * 移动端在 setTimeout 里发起的跳转会被静默拦截，此时页面仍可见、仍聚焦，
+   * 于是在抬手事件（可信手势）里再补一次；若跳转已生效，页面被挂起/失焦，就不再补。
+   */
+  retryOnRelease?: boolean;
 }
 
 export function useLongPress<T = void>(fire: (payload: T) => void, options: LongPressOptions = {}) {
-  const { delay = 600, tolerance = 16 } = options;
+  const { delay = 600, tolerance = 16, retryOnRelease = false } = options;
   const timerRef = useRef<number | null>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const startedAtRef = useRef(0);
+  /** 本次按住是否已经补跳过（同一次长按只补一次，避免连发唤起弹窗） */
+  const retriedRef = useRef(false);
   const payloadRef = useRef<T | null>(null);
   const firedAtRef = useRef(0);
   const fireRef = useRef(fire);
@@ -57,6 +67,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     originRef.current = { x, y };
     startedAtRef.current = Date.now();
     payloadRef.current = payload;
+    retriedRef.current = false;
     timerRef.current = window.setTimeout(fireNow, delay);
   }, [delay, fireNow]);
 
@@ -71,6 +82,22 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
   const finish = useCallback((x: number | null, y: number | null) => {
     const origin = originRef.current;
     const startedAt = startedAtRef.current;
+
+    // retryOnRelease：到点已触发过，判断那次触发是否真的生效（协议跳转会静默失败）
+    // 页面仍可见且仍聚焦 → 说明没跳走，趁此刻仍在可信手势里补一次；已跳走则不补。
+    if (retryOnRelease && !retriedRef.current && firedAtRef.current > 0) {
+      retriedRef.current = true;
+      const withinWindow = Date.now() - firedAtRef.current <= 3000;
+      const pageStillHere = typeof document === 'undefined'
+        || (document.visibilityState === 'visible' && document.hasFocus());
+      clear();
+      if (!withinWindow) return;
+      if (!pageStillHere) return; // 已跳走：保留 firedAtRef，供随后的 click 收尾
+      firedAtRef.current = Date.now();
+      fireRef.current(payloadRef.current as T);
+      return;
+    }
+
     const pending = timerRef.current !== null && origin !== null && startedAt > 0;
     if (pending) {
       const moved = x !== null && y !== null ? Math.hypot(x - origin!.x, y - origin!.y) > tolerance : false;
@@ -80,7 +107,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
       }
     }
     clear();
-  }, [clear, delay, fireNow, tolerance]);
+  }, [clear, delay, fireNow, retryOnRelease, tolerance]);
 
   useEffect(() => {
     const onPointerUp = (e: PointerEvent) => finish(e.clientX, e.clientY);
@@ -113,6 +140,10 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     return false;
   }, []);
 
+  // 只查询不消费：长按刚触发过的这段时间里，触屏补发的兼容性鼠标事件（mouseenter 等）
+  // 也会被当成真实悬停，需要调用方自行忽略（如徽标悬停打开的面板）
+  const firedRecently = useCallback((ms = 800) => Date.now() - firedAtRef.current < ms, []);
+
   // 立即触发（供 contextmenu 等第二条路径使用；与定时器触发互斥，先到者生效）
   // 可显式传入 payload：contextmenu 未必紧随本元素的 pointerdown，避免用到上一行的遗留值
   const trigger = useCallback((payload?: T) => {
@@ -141,5 +172,5 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     onMouseMove: (e: React.MouseEvent) => move(e.clientX, e.clientY),
   });
 
-  return { bindWith, bind: bindWith(undefined as T), clear, trigger, swallowClick };
+  return { bindWith, bind: bindWith(undefined as T), clear, trigger, swallowClick, firedRecently };
 }

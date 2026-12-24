@@ -1147,17 +1147,15 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
   const ttlPanelRef = useRef<HTMLDivElement>(null);
   const ttlHideTimer = useRef<number | null>(null);
   // 长按「挂买/挂卖」徽标跳转公告链接（统一长按判定，见 hooks/useLongPress）
-  const linkPressAt = useRef(0);
   const fireLinkPress = () => {
-    // 定时器与 contextmenu 两条触发路径可能先后命中：1.5s 内只跳一次
-    if (Date.now() - linkPressAt.current < 1500) return;
     const url = stock.link ? buildAmihexinUrl(stock.link) : '';
     if (!url) return;
-    linkPressAt.current = Date.now();
     openScheme(url);
   };
   const badgeLongPress = useLongPress(fireLinkPress, {
     delay: 500,
+    // 到点即跳（桌面与旧行为一致）；移动端非手势跳转会被静默拦截，抬手时补一次
+    retryOnRelease: true,
     enabled: () => t.status === 'pending' && !!stock.link,
   });
   // 有效期面板是 body 级 portal（在宿主元素之外），宿主浮窗需据此保持打开，
@@ -1308,7 +1306,9 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
                 e.preventDefault();
                 if (t.status === 'pending' && stock.link) badgeLongPress.trigger();
               }}
-              onMouseEnter={() => { if (t.status === 'pending') { clearHideTimer(); setTtlPanelOpen(true); } }}
+              // 悬停打开有效期面板仅对鼠标有效：触屏长按后浏览器会补发 mouseenter，
+              // 若照常打开，就会出现「长按跳转公告后又弹出改期限面板」
+              onMouseEnter={() => { if (t.status === 'pending' && !badgeLongPress.firedRecently()) { clearHideTimer(); setTtlPanelOpen(true); } }}
               onMouseLeave={() => { if (t.status === 'pending') scheduleHide(); }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1408,17 +1408,18 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
       </div>
       {/* 第二行：时间 + 撤单(确认) + 编辑 + 备注 */}
       <div className="flex items-center gap-2 text-[9px] text-app-subtext leading-none">
-        <span className="font-mono font-bold whitespace-nowrap self-center leading-none">{timeStr(t.filledAt ?? t.createdAt)}</span>
+        <span className="font-mono whitespace-nowrap self-center leading-none">{timeStr(t.filledAt ?? t.createdAt)}</span>
         {!t.isMerged && (
           confirming ? (
-            <span className="flex items-center -space-x-1 -ml-1 select-none">
-              <button type="button" onClick={() => { onDelete(t); setConfirming(false); }} className="shrink-0 px-1 rounded text-[9px] font-bold text-brand-red hover:bg-app-text/5 transition-colors self-center leading-none cursor-pointer select-none">确认</button>
-              <button type="button" onClick={() => setConfirming(false)} className="shrink-0 px-1 rounded text-[9px] text-app-subtext/70 hover:bg-app-text/5 transition-colors self-center leading-none cursor-pointer select-none">取消</button>
+            <span className="flex items-center space-x-0.5 -ml-1 translate-y-px select-none">
+              <button type="button" onClick={() => { onDelete(t); setConfirming(false); }} className="shrink-0 px-1 py-0.5 rounded text-[9px] font-bold text-brand-red bg-indigo-500/10 hover:bg-brand-red/10 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none">确认</button>
+              <button type="button" onClick={() => setConfirming(false)} className="shrink-0 px-1 py-0.5 rounded text-[9px] text-app-subtext/70 bg-indigo-500/10 hover:text-indigo-400 hover:bg-indigo-500/20 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none">取消</button>
             </span>
           ) : (
-            <div className="flex items-center -space-x-1 -ml-1 select-none">
-              <button type="button" onClick={() => setConfirming(true)} className="shrink-0 px-1 rounded text-[9px] text-app-subtext/50 hover:text-brand-red hover:bg-app-text/5 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none" title="撤单（删除该记录）">撤单</button>
-              <button type="button" onClick={() => onEdit(t)} className="shrink-0 px-1 rounded text-[9px] text-app-subtext/50 hover:text-app-text hover:bg-app-text/5 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none" title="编辑该记录">编辑</button>
+            <div className="flex items-center space-x-0.5 -ml-1 translate-y-px select-none">
+              {/* 两个按钮都带一层主题紫底：留给触屏"点完还停在悬停态"时也有好看的底色 */}
+              <button type="button" onClick={() => setConfirming(true)} className="shrink-0 px-1 py-0.5 rounded text-[9px] text-app-subtext/50 bg-indigo-500/10 hover:text-brand-red hover:bg-brand-red/10 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none" title="撤单（删除该记录）">撤单</button>
+              <button type="button" onClick={() => onEdit(t)} className="shrink-0 px-1 py-0.5 rounded text-[9px] text-app-subtext/50 bg-indigo-500/10 hover:text-indigo-400 hover:font-bold hover:bg-indigo-500/20 transition-colors inline-flex items-center justify-center self-center leading-none cursor-pointer select-none" title="编辑该记录">编辑</button>
             </div>
           )
         )}
@@ -3519,9 +3520,12 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       const finalUrl = buildAmihexinUrl(cur.link);
       if (finalUrl) openScheme(finalUrl);
     } else {
-      // 没有链接：长按进入该行编辑态（可补链接/改名称）
-      beginRowEdit(cur);
+      // 没有链接：长按进入该行编辑态（可补链接/改名称）；抬手补跳可能再次回调，已进入则跳过
+      if (editingId !== cur.id) beginRowEdit(cur);
     }
+  }, {
+    // 到点即跳（桌面与旧行为一致）；移动端非手势跳转会被静默拦截，抬手时补一次
+    retryOnRelease: true,
   });
 
   // 小眼睛长按：把被按这只的目标状态套用到全部股票（点一下仍只切当前行）。统一走 useLongPress
