@@ -5,8 +5,9 @@
 //   · 滚轮/触控板可手动横向拨动（触控板双指左右 = deltaX，普通鼠标滚轮 = deltaY，统一换算成横向位移），
 //     拨动后位置会被归一化到 [−内容宽, 0]，循环依旧无缝。
 import React, { useEffect, useRef, useState } from 'react';
-import type { TickerItem, TickerLot } from '../services/tradeTicker';
+import type { TickerItem, TickerLot, TickerKind } from '../services/tradeTicker';
 import { formatPrice } from '../services/indicators';
+import { useLongPress } from '../hooks/useLongPress';
 
 const SCROLL_SPEED = 55; // 像素/秒
 const RESUME_DELAY_MS = 500; // 暂停解除后等待多久才继续滚动（毫秒）
@@ -21,12 +22,56 @@ const fmtAmount = (v: number): string => `¥${Math.abs(v).toLocaleString('zh-CN'
 // 涨跌幅展示与列表「涨跌幅」列同口径：带正负号，如 +5.23% / -3.10%
 const formatPct = (v: number): string => `${v >= 0 ? '+' : '-'}${Math.abs(v).toFixed(2)}%`;
 
-function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
+function TickerGroup({ items, groupKey, trailingSeparator, onLotClick, onItemLongPress }: {
   items: TickerItem[];
   groupKey?: string;
   trailingSeparator?: boolean;
   onLotClick?: (stockId: string, anchor: HTMLElement, lot?: TickerLot) => void;
+  onItemLongPress?: (stockId: string, kind: TickerKind, dir: 'up' | 'down', anchor: HTMLElement) => void;
 }) {
+  // 长按某条播报：弹出「该股该类型 N 天内不再播报」的小面板。
+  // 触发回调需要"被按的那个元素"（用来定位面板），而长按判定只带坐标，
+  // 所以用可变 holder 把元素挂在按下时捕获（payload 在 down 阶段被 hook 保存引用）。
+  const holdersRef = useRef(new Map<string, { stockId: string; kind: TickerKind; dir: 'up' | 'down'; el: HTMLElement | null }>());
+  const itemLongPress = useLongPress<{ stockId: string; kind: TickerKind; dir: 'up' | 'down'; el: HTMLElement | null }>((p) => {
+    if (p.el) onItemLongPress?.(p.stockId, p.kind, p.dir, p.el);
+  });
+  const longPressProps = (item: TickerItem) => {
+    if (!onItemLongPress) return {};
+    const key = `${item.stockId}::${item.kind}::${item.dir}`;
+    let holder = holdersRef.current.get(key);
+    if (!holder) {
+      holder = { stockId: item.stockId, kind: item.kind, dir: item.dir, el: null };
+      holdersRef.current.set(key, holder);
+    }
+    const h = holder;
+    const base = itemLongPress.bindWith(h);
+    return {
+      ...base,
+      onPointerDown: (e: React.PointerEvent) => { h.el = e.currentTarget as HTMLElement; base.onPointerDown(e); },
+      onTouchStart: (e: React.TouchEvent) => { h.el = e.currentTarget as HTMLElement; base.onTouchStart(e); },
+      onMouseDown: (e: React.MouseEvent) => { h.el = e.currentTarget as HTMLElement; base.onMouseDown(e); },
+    };
+  };
+  // 长按已处理：吞掉紧随其后的 click，避免同时打开交易弹窗
+  const swallow = () => itemLongPress.swallowClick();
+  // 兜底：以「按下 → 松手时那次 click」的时长判定长按。
+  // 定时器在移动端可能被节流/被浏览器手势打断，而 click 一定会来；
+  // 只要按住超过 LONG_PRESS_CLICK_MS 就按长按处理，避免退化成一打开交易弹窗。
+  const LONG_PRESS_CLICK_MS = 450;
+  const pressRef = useRef<{ key: string; at: number; el: HTMLElement | null } | null>(null);
+  const lastOpenAtRef = useRef(0);
+  const keyOf = (item: TickerItem) => `${item.stockId}::${item.kind}::${item.dir}`;
+  const handleClick = (item: TickerItem, e: React.MouseEvent<HTMLElement>): boolean => {
+    const press = pressRef.current;
+    pressRef.current = null;
+    const isLongHold = !!press && press.key === keyOf(item) && Date.now() - press.at >= LONG_PRESS_CLICK_MS;
+    if (!isLongHold) return swallow(); // 定时器已触发过也吞掉这次 click
+    if (Date.now() - lastOpenAtRef.current < 500) return true; // 定时器已开过面板，不重复开
+    lastOpenAtRef.current = Date.now();
+    onItemLongPress?.(item.stockId, item.kind, item.dir, press!.el ?? e.currentTarget);
+    return true;
+  };
   // 悬停某一笔播报时，只给该笔里的着色文字加下划线。
   // 用下边框而不是 text-decoration：flex 行内盒子的 text-decoration 常被行高裁掉，看起来断续。
   const U = 'border-b border-transparent group-hover/lot:border-current';
@@ -43,12 +88,14 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
         const isPending = item.kind === 'nearFill' || item.kind === 'expiring';
         const color = isPending ? 'text-orange-400' : item.dir === 'up' ? 'text-brand-red' : 'text-brand-green';
         return (
-          <span key={`${groupKey ?? ''}${item.stockId}-${item.dir}-${item.kind}`} className="flex items-baseline whitespace-nowrap text-[11px] font-semibold leading-none">
+          <span key={`${groupKey ?? ''}${item.stockId}-${item.dir}-${item.kind}`} className="flex items-baseline whitespace-nowrap text-[11px] font-semibold leading-none" {...longPressProps(item)}
+            onPointerDownCapture={(e) => { pressRef.current = { key: keyOf(item), at: Date.now(), el: e.currentTarget as HTMLElement }; }}
+          >
             {/* 股票之间只留间距，不再画分隔符 */}
             {i > 0 && <span className="mx-2" />}
             {/* 股票名（标题）后可跟该股现价；名字与价格都可点开交易弹窗 */}
             <span
-              onClick={(e) => open(item.stockId, e)}
+              onClick={(e) => { if (handleClick(item, e)) { e.stopPropagation(); return; } open(item.stockId, e); }}
               className={`${color}${clickable ? ' cursor-pointer' : ''}`}
             >【{item.stockName}{item.price > 0 ? <span className="font-mono">｜{formatPrice(item.price, item.stockName)}</span> : null}】</span>
             {item.lots.map((lot, j) => (
@@ -57,7 +104,7 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
                 key={j}
                 type="button"
                 disabled={!clickable}
-                onClick={(e) => { if (clickable) onLotClick?.(item.stockId, e.currentTarget, lot); }}
+                onClick={(e) => { if (handleClick(item, e)) { e.stopPropagation(); return; } if (clickable) onLotClick?.(item.stockId, e.currentTarget, lot); }}
                 className={`inline-flex items-baseline bg-transparent border-0 p-0 m-0 text-left font-semibold group/lot${clickable ? ' cursor-pointer' : ''}`}
               >
                 {/* 同一只股票不同单子之间保留分隔符，间距收紧到最小 */}
@@ -142,10 +189,12 @@ function TickerGroup({ items, groupKey, trailingSeparator, onLotClick }: {
   );
 }
 
-export default function TickerBanner({ items, emptyText, onLotClick }: {
+export default function TickerBanner({ items, emptyText, onLotClick, onItemLongPress }: {
   items: TickerItem[];
   emptyText?: string;
   onLotClick?: (stockId: string, anchor: HTMLElement, lot?: TickerLot) => void;
+  // 长按某条播报（股票 + 类型）：交给页面弹出「N 天内不播报该类型」的小面板
+  onItemLongPress?: (stockId: string, kind: TickerKind, dir: 'up' | 'down', anchor: HTMLElement) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -349,9 +398,9 @@ export default function TickerBanner({ items, emptyText, onLotClick }: {
     >
       <div ref={trackRef} className="flex w-max items-center will-change-transform">
         <div ref={groupRef} className="shrink-0">
-          <TickerGroup items={items} trailingSeparator={animate} onLotClick={onLotClick} />
+          <TickerGroup items={items} trailingSeparator={animate} onLotClick={onLotClick} onItemLongPress={onItemLongPress} />
         </div>
-        {animate && <TickerGroup items={items} groupKey="dup-" trailingSeparator />}
+        {animate && <TickerGroup items={items} groupKey="dup-" trailingSeparator onLotClick={onLotClick} onItemLongPress={onItemLongPress} />}
       </div>
     </div>
   );

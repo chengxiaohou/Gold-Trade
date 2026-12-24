@@ -33,6 +33,8 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
   const startedAtRef = useRef(0);
   /** 本次按住是否已经补跳过（同一次长按只补一次，避免连发唤起弹窗） */
   const retriedRef = useRef(false);
+  /** 长按已触发、等待松手后吞掉第一次 click 的时刻（0 = 未挂起） */
+  const swallowArmedRef = useRef(0);
   const payloadRef = useRef<T | null>(null);
   const firedAtRef = useRef(0);
   const fireRef = useRef(fire);
@@ -58,6 +60,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     originRef.current = null;
     startedAtRef.current = 0;
     firedAtRef.current = Date.now();
+    swallowArmedRef.current = firedAtRef.current; // 松手后要吞掉那一次 click
     fireRef.current(payloadRef.current as T);
   }, []);
 
@@ -68,6 +71,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     startedAtRef.current = Date.now();
     payloadRef.current = payload;
     retriedRef.current = false;
+    swallowArmedRef.current = 0; // 新的一次按下：清掉上一次残留的待吞标记
     timerRef.current = window.setTimeout(fireNow, delay);
   }, [delay, fireNow]);
 
@@ -94,6 +98,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
       if (!withinWindow) return;
       if (!pageStillHere) return; // 已跳走：保留 firedAtRef，供随后的 click 收尾
       firedAtRef.current = Date.now();
+      swallowArmedRef.current = firedAtRef.current;
       fireRef.current(payloadRef.current as T);
       return;
     }
@@ -131,8 +136,16 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     };
   }, [clear, finish]);
 
-  // 长按触发后紧跟的那次 click 需要被吞掉，避免同时触发单击行为
+  // 长按触发后紧跟的那次 click 需要被吞掉，避免同时触发单击行为。
+  // 不能只按「触发后 600ms」判定：用户按住到点后常继续按很久才松手，松手那次 click 会漏出去。
+  // 因此触发时先挂「待吞」标记，松手后第一次 click 一律吞掉（3 秒兜底，下次按下时重置）。
   const swallowClick = useCallback(() => {
+    const armed = swallowArmedRef.current;
+    if (armed && Date.now() - armed < 3000) {
+      swallowArmedRef.current = 0;
+      firedAtRef.current = 0;
+      return true;
+    }
     if (Date.now() - firedAtRef.current < 600) {
       firedAtRef.current = 0;
       return true;
@@ -151,6 +164,7 @@ export function useLongPress<T = void>(fire: (payload: T) => void, options: Long
     const now = Date.now();
     if (now - firedAtRef.current < 300) return;
     firedAtRef.current = now;
+    swallowArmedRef.current = now;
     fireRef.current((payload !== undefined ? payload : payloadRef.current) as T);
   }, [clear]);
 

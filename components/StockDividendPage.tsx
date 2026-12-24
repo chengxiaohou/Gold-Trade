@@ -21,7 +21,7 @@ import type { KlinePattern, DailySignal, FengDaySignal, MarketEvent, EnvTag, Env
 import { toggleTradeStatus, removeTrade, tradePriceGapPct, dividendRateAtPrice, formatDividendRatePair } from '../services/stockTradeOps';
 import { InputGroup } from './InputGroup';
 import TickerBanner from './TickerBanner';
-import { buildTickerItems, tradeVolumeLabel, TICKER_DEFAULT_MAX_PER_STOCK, TICKER_DEFAULT_MIN_PROFIT, TICKER_DEFAULT_THRESHOLD, PENDING_NEAR_MATCH_PCT } from '../services/tradeTicker';
+import { buildTickerItems, tradeVolumeLabel, TICKER_DEFAULT_MAX_PER_STOCK, TICKER_DEFAULT_MIN_PROFIT, TICKER_DEFAULT_THRESHOLD, PENDING_NEAR_MATCH_PCT, type TickerKind } from '../services/tradeTicker';
 import BollStreakTip from './BollStreakTip';
 import { useStepWheel } from '../hooks/useStepWheel';
 import { BacktestModal } from './BacktestModal';
@@ -2509,6 +2509,136 @@ const getRequestLogSnapshot = () => requestLogService.getSnapshot();
 // 因此改为纯色背景类，交给合成层处理，滚动更顺滑。
 const STALE_BOLL_CLS = 'bg-app-input hover:bg-app-input/70';
 
+// 播报静音面板里的「类型」文案：持仓条目按涨跌方向区分，其余按条目类型
+const tickerMuteLabel = (kind: TickerKind, dir: 'up' | 'down'): string => {
+  if (kind === 'position') return dir === 'up' ? '上涨' : '下跌';
+  if (kind === 'nearFill') return '即将成交';
+  if (kind === 'expiring') return '当日过期';
+  return '买回提示';
+};
+
+// 股票分红明细卡：行情（现价/涨跌幅/最高最低）+ 连续分红 + 逐年「每股派息 / 现金分红总额 / 归母净利润 / 股利支付率」。
+// 添加股票确认弹窗与列表「登记日」浮窗共用这一份实现，避免两处口径分叉。
+interface StockDividendDetailCardProps {
+  name: string;
+  price: number;
+  changePercent: number;
+  high: number;
+  low: number;
+  dividendByYear?: Record<number, number>;
+  dividendTotalByYear?: Record<number, number>;
+  parentNetProfitByYear?: Record<number, number>;
+  registerDate?: string;
+  currentYear: number;
+}
+
+const StockDividendDetailCard: React.FC<StockDividendDetailCardProps> = ({
+  name, price, changePercent, high, low, dividendByYear, dividendTotalByYear, parentNetProfitByYear, registerDate, currentYear,
+}) => {
+  const years = Object.keys(dividendByYear || {})
+    .map(y => Number(y))
+    .filter(y => Number.isFinite(y))
+    .sort((a, b) => b - a);
+  const rightDiv = dividendByYear?.[currentYear] ?? 0;
+  const rate = price > 0 && rightDiv > 0 ? (rightDiv / price) * 100 : null;
+  // 连续分红年数：从最近有分红的年份开始，逐年往前判断是否连号
+  let streakCount = 0;
+  let streakStart = 0;
+  if (years.length > 0) {
+    streakCount = 1;
+    while (streakCount < years.length && years[streakCount] === years[0] - streakCount) {
+      streakCount += 1;
+    }
+    streakStart = years[0] - streakCount + 1;
+  }
+  return (
+    <div className="bg-app-input border border-app-border rounded-lg p-3 space-y-2.5">
+      <div className="grid grid-cols-3 gap-2">
+        <div>
+          <div className="text-[9px] text-app-subtext tracking-wider">现价</div>
+          <div className="font-mono text-sm font-bold text-app-rowtext">{price > 0 ? formatPrice(price, name) : '-'}</div>
+        </div>
+        <div>
+          <div className="text-[9px] text-app-subtext tracking-wider">涨跌幅</div>
+          <div className="font-mono text-sm font-bold text-app-rowtext">
+            {changePercent >= 0 ? '+' : ''}{formatPercent(changePercent)}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9px] text-app-subtext tracking-wider">最高 / 最低</div>
+          <div className="font-mono text-[11px] leading-5 text-app-rowtext">
+            {formatPrice(high, name)} / {formatPrice(low, name)}
+          </div>
+        </div>
+      </div>
+
+      <div className="border-t border-app-border pt-2">
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          {years.length > 0 && (
+            <span className="text-[10px] text-app-subtext">
+              连续分红
+              <span className="mx-1 font-mono text-[11px] font-bold text-indigo-400">{streakCount}</span>
+              年
+              <span className="ml-1 font-mono text-app-rowtext">
+                （{streakCount > 1 ? `${streakStart}–${years[0]}` : String(years[0])}）
+              </span>
+            </span>
+          )}
+          {registerDate && (
+            <span className="text-[9px] text-app-subtext whitespace-nowrap">
+              最近股权登记日 <span className="font-mono text-app-rowtext">{registerDate}</span>
+            </span>
+          )}
+        </div>
+        {years.length > 0 ? (
+          <div className="max-h-[190px] overflow-y-auto custom-scrollbar border border-app-border rounded-md">
+            <table className="w-full text-[10px] border-separate border-spacing-0 font-mono">
+              <thead className="sticky top-0 z-10">
+                <tr className="bg-app-input text-app-subtext">
+                  <th className="px-1.5 py-1 text-left font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">年份</th>
+                  <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">每股派息</th>
+                  <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">现金分红总额</th>
+                  <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">归母净利润</th>
+                  <th className="px-1.5 py-1 text-right font-medium border-b border-app-border whitespace-nowrap">股利支付率</th>
+                </tr>
+              </thead>
+              <tbody>
+                {years.map(y => {
+                  const total = dividendTotalByYear?.[y];
+                  const profit = parentNetProfitByYear?.[y];
+                  const isCurrent = y === currentYear;
+                  return (
+                    <tr key={y} className={isCurrent ? 'bg-indigo-500/10' : ''}>
+                      <td className={`px-1.5 py-0.5 text-left border-b border-app-border border-r border-app-border ${isCurrent ? 'text-indigo-400 font-bold' : 'text-app-subtext'}`}>{y}</td>
+                      <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">¥{formatPrice(dividendByYear![y], name)}</td>
+                      <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">{formatYiAmount(total)}</td>
+                      <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">{formatYiAmount(profit)}</td>
+                      <td className="px-1.5 py-0.5 text-right border-b border-app-border text-app-rowtext">{formatPayoutRatio(total, profit)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-[11px] leading-snug text-app-subtext">
+            未查到分红数据，可重新拉取，或稍后用「自动获取分红」补全
+          </div>
+        )}
+        <div className="mt-1.5 text-[10px] text-app-subtext">
+          {currentYear} 年股息率：
+          <span className="font-mono text-indigo-400">{rate !== null ? `${rate.toFixed(2)}%` : '-'}</span>
+          {rate !== null && (
+            <span className="ml-1">
+              （¥{formatPrice(rightDiv, name)} / ¥{formatPrice(price, name)}）
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, onStocksChange, isAdding, onCloseAdding, visibleColumns, dividendRateColumns, colorRanges, tagColors = {}, onTagColorsChange, maxWidth = 942, onMaxWidthChange, autoRefreshInterval = 60, bollRequestInterval = 1000, tickerUpThreshold = TICKER_DEFAULT_THRESHOLD, tickerDownThreshold = TICKER_DEFAULT_THRESHOLD, tickerMaxPerStock = TICKER_DEFAULT_MAX_PER_STOCK, pendingNearPct = PENDING_NEAR_MATCH_PCT, tickerMinProfit = TICKER_DEFAULT_MIN_PROFIT, divRateHoverEnabled = false, popupBackdropEnabled = false, actionButtons, uploadButton, cloudPopover, onOpenSettings, headerActionsCollapsed = false, onHeaderActionsCollapsedChange, memoButton, appVersion, onTogglePage, apiSource = 'tencent' as ApiSource, tagParams = DEFAULT_TAG_PARAMS, customTags = [], onResetStocks, resetSignal, dividendYearLeft = 2024, dividendYearRight = 2025, sortMode = 'default', onSortModeChange, memo, memoUpdatedAt, memoBaseline, memoOpen, onMemoClose, onMemoChange, onMemoUpload, buyOrderPlaceholder = '记录本次挂单的思路策略', sellOrderPlaceholder = '记录本次挂单的思路策略', showRequestStats = true, showAccountPage = false, onCloseAccountPage, ledgerMap, onLedgerMapChange, onExportFullBackup, onImportFullBackup, onBacktestPresetsDirty, stockTotalCapital = 0, onStockTotalCapitalChange }) => {
   // 注入月份滚动条隐藏样式
   useEffect(() => {
@@ -4232,7 +4362,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
 
   // 底部栏视图：请求统计 / 盈利统计（存 localStorage）
   // 底栏固定为「盈利统计」视图：请求统计已转为隐藏功能，不再从底栏切换进入
-  const [bottomBarView] = useState<'request' | 'profit'>('profit');
+  const [bottomBarView, setBottomBarView] = useState<'request' | 'profit'>('profit');
   // 盈利统计：周期选择 + 面板展开 + 逐日明细展开（周期/展开 存 localStorage）
   const getSavedProfitRangeMode = (): ProfitRangeMode => {
     try {
@@ -4349,6 +4479,19 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 口径固定为做T配对（avg 口径没有单笔概念），「可领取」跟随页面含税开关；
   // 价格取自 displayStocks（与「价格」列完全同源，历史模式下也随列一致）。
   // 小眼睛（bollHidden）关掉的股票视为"不关注"，不进入播报。
+  // 播报静音：key = `${stockId}::${kind}::${dir}`，value = 截止时间戳（ms）。
+  // 长按某条播报可设置「几日内该股票不展示该类型播报」（设备本地记忆，不上传云端）。
+  const [tickerMute, setTickerMute] = useState<Record<string, number>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('stock_ticker_mute') || '{}');
+      return raw && typeof raw === 'object' ? raw as Record<string, number> : {};
+    } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('stock_ticker_mute', JSON.stringify(tickerMute)); } catch { /* ignore */ }
+  }, [tickerMute]);
+  const tickerMuteKey = (stockId: string, kind: TickerKind, dir: 'up' | 'down') => `${stockId}::${kind}::${dir}`;
+
   const tickerItems = useMemo(
     () => buildTickerItems(displayStocks.filter(s => !s.bollHidden), {
       upThreshold: tickerUpThreshold,
@@ -4359,9 +4502,83 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       withTax: taxEnabled,
       // 股息率网格差距的分子：与该股列表/交易弹窗同一口径（选中年份的分红金额）
       dividendOf: (s) => getDividendForYear(s, getSelectedYear(s)) || 0,
-    }),
-    [displayStocks, tickerUpThreshold, tickerDownThreshold, tickerMaxPerStock, pendingNearPct, tickerMinProfit, taxEnabled, dividendYearRight],
+    // 长按静音：按「股票 + 类型 + 涨跌方向」过滤（持仓上涨与下跌是两条独立播报）
+    }).filter(it => !((tickerMute[tickerMuteKey(it.stockId, it.kind, it.dir)] ?? 0) > Date.now())),
+    [displayStocks, tickerUpThreshold, tickerDownThreshold, tickerMaxPerStock, pendingNearPct, tickerMinProfit, taxEnabled, dividendYearRight, tickerMute],
   );
+
+  // 点击「登记日」的日期：浮动展示该股分红明细（与添加股票确认弹窗同一张卡）
+  const [regDatePanel, setRegDatePanel] = useState<{ stockId: string; top: number; left: number } | null>(null);
+  const regDatePanelRef = useRef<HTMLDivElement | null>(null);
+  const regDateOpenedAtRef = useRef(0);
+  const openRegDatePanel = (stock: StockEntry, anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect();
+    const w = Math.min(420, window.innerWidth - 24);
+    const left = Math.min(Math.max(4, rect.right - w), Math.max(4, window.innerWidth - w - 4));
+    const top = Math.min(rect.bottom + 6, Math.max(4, window.innerHeight - 300));
+    setRegDatePanel({ stockId: stock.id, top, left });
+    regDateOpenedAtRef.current = Date.now();
+  };
+  useEffect(() => {
+    if (!regDatePanel) return;
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      if (Date.now() - regDateOpenedAtRef.current < 300) return;
+      const t = e.target as Node;
+      if (regDatePanelRef.current?.contains(t)) return;
+      setRegDatePanel(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('touchstart', onDown);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('touchstart', onDown);
+    };
+  }, [regDatePanel]);
+
+  // 长按播报弹出的小面板：选几日内不再展示「该股该类型」的播报（交互参考挂单天数修改弹窗）
+  const [tickerMuteMenu, setTickerMuteMenu] = useState<{
+    stockId: string; kind: TickerKind; dir: 'up' | 'down'; name: string; top: number; left: number;
+  } | null>(null);
+  const tickerMutePanelRef = useRef<HTMLDivElement | null>(null);
+  const tickerMuteOpenedAtRef = useRef(0);
+  const openTickerMuteMenu = (stockId: string, kind: TickerKind, dir: 'up' | 'down', anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect();
+    const panelW = 196;
+    const left = Math.min(Math.max(4, rect.left + rect.width / 2 - panelW / 2), window.innerWidth - panelW - 4);
+    const top = Math.min(rect.bottom + 6, Math.max(4, window.innerHeight - 160));
+    setTickerMuteMenu({ stockId, kind, dir, name: stocks.find(s => s.id === stockId)?.name || '', top, left });
+    tickerMuteOpenedAtRef.current = Date.now();
+  };
+  const setTickerMuteDays = (days: number) => {
+    if (!tickerMuteMenu) return;
+    const key = tickerMuteKey(tickerMuteMenu.stockId, tickerMuteMenu.kind, tickerMuteMenu.dir);
+    setTickerMute(prev => ({ ...prev, [key]: Date.now() + days * 86_400_000 }));
+    setTickerMuteMenu(null);
+  };
+  const clearTickerMuteForMenu = () => {
+    if (!tickerMuteMenu) return;
+    const key = tickerMuteKey(tickerMuteMenu.stockId, tickerMuteMenu.kind, tickerMuteMenu.dir);
+    setTickerMute(prev => { const next = { ...prev }; delete next[key]; return next; });
+    setTickerMuteMenu(null);
+  };
+  // 点面板外部关闭（触屏用 touchstart，鼠标用 mousedown）
+  useEffect(() => {
+    if (!tickerMuteMenu) return;
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      // 面板是「按住到点」时打开的，松手时浏览器补发的兼容性 mousedown 会紧随其后，
+      // 若不忽略就会把刚打开的面板立刻关掉（表现成"长按没反应"）
+      if (Date.now() - tickerMuteOpenedAtRef.current < 400) return;
+      const t = e.target as Node;
+      if (tickerMutePanelRef.current?.contains(t)) return;
+      setTickerMuteMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('touchstart', onDown);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('touchstart', onDown);
+    };
+  }, [tickerMuteMenu]);
 
   // 盈利统计面板 wheel 接管：阻止滚轮在面板内滚动时串扰带动背后的股票大列表/页面。
   // 不用 React onWheel（被动监听 preventDefault 不可靠），改用原生 passive:false 监听，
@@ -4439,7 +4656,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
 
   // 底栏「盈利统计」按钮的长按：直接打开全屏盈利统计面板（单击仍为展开/收起）。
   // 判定统一走 useLongPress（按钮在手机上同样存在 pointercancel/手势抢占问题）
-  const barBtnLongPress = useLongPress(() => setShowProfitPanel(true));
+  const barBtnLongPress = useLongPress(() => { setBottomBarView('profit'); setShowProfitPanel(true); });
 
   // 底部栏点击空白区域切换展开/收起（交互控件点击不触发）
   const toggleBottomBar = useCallback((e: React.MouseEvent) => {
@@ -6421,6 +6638,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                 <TickerBanner
                   items={tickerItems}
                   emptyText={`暂无涨跌超过 ${tickerUpThreshold}% / ${tickerDownThreshold}% 的持仓买入`}
+                  onItemLongPress={openTickerMuteMenu}
                   onLotClick={(stockId, anchor, lot) => {
                     const s = stocks.find(x => x.id === stockId);
                     if (!s) return;
@@ -7326,7 +7544,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                         const dateLabel = `${parseInt(parts[1])}月${parseInt(parts[2])}日`;
                         const dateColor = isToday ? 'text-brand-red' : isFuture ? 'text-orange-400' : 'text-app-rowtext';
                         return (
-                          <span className={`font-mono text-xs ${dateColor}`}>
+                          <span
+                            className={`font-mono text-xs cursor-pointer hover:underline decoration-dotted underline-offset-2 ${dateColor}`}
+                            title="点击查看该股分红明细"
+                            onClick={(e) => { e.stopPropagation(); openRegDatePanel(stock, e.currentTarget); }}
+                          >
                             {dateLabel}
                           </span>
                         );
@@ -7502,119 +7724,19 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                   <span className="font-mono text-[10px] text-app-subtext">{pendingAdd.code}</span>
                 </div>
 
-                {/* 拉取结果：行情 + 分红 */}
-                <div className="bg-app-input border border-app-border rounded-lg p-3 space-y-2.5">
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <div className="text-[9px] text-app-subtext tracking-wider">现价</div>
-                      <div className="font-mono text-sm font-bold text-app-rowtext">
-                        {pendingAdd.price > 0 ? formatPrice(pendingAdd.price, pendingAdd.name) : '-'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-app-subtext tracking-wider">涨跌幅</div>
-                      <div className="font-mono text-sm font-bold text-app-rowtext">
-                        {pendingAdd.changePercent >= 0 ? '+' : ''}{formatPercent(pendingAdd.changePercent)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-app-subtext tracking-wider">最高 / 最低</div>
-                      <div className="font-mono text-[11px] leading-5 text-app-rowtext">
-                        {formatPrice(pendingAdd.high, pendingAdd.name)} / {formatPrice(pendingAdd.low, pendingAdd.name)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="border-t border-app-border pt-2">
-                    {(() => {
-                      const years = Object.keys(pendingAdd.dividendByYear || {})
-                        .map(y => Number(y))
-                        .filter(y => Number.isFinite(y))
-                        .sort((a, b) => b - a);
-                      const rightDiv = pendingAdd.dividendByYear?.[dividendYearRight] ?? 0;
-                      const rate = pendingAdd.price > 0 && rightDiv > 0 ? (rightDiv / pendingAdd.price) * 100 : null;
-                      // 连续分红年数：从最近有分红的年份开始，逐年往前判断是否连号
-                      let streakCount = 0;
-                      let streakStart = 0;
-                      if (years.length > 0) {
-                        streakCount = 1;
-                        while (streakCount < years.length && years[streakCount] === years[0] - streakCount) {
-                          streakCount += 1;
-                        }
-                        streakStart = years[0] - streakCount + 1;
-                      }
-                      return (
-                        <>
-                          {/* 原「分红明细」标题的位置改为连续分红统计 */}
-                          <div className="flex items-center justify-between gap-2 mb-1.5">
-                            {years.length > 0 && (
-                              <span className="text-[10px] text-app-subtext">
-                                连续分红
-                                <span className="mx-1 font-mono text-[11px] font-bold text-indigo-400">{streakCount}</span>
-                                年
-                                <span className="ml-1 font-mono text-app-rowtext">
-                                  （{streakCount > 1 ? `${streakStart}–${years[0]}` : String(years[0])}）
-                                </span>
-                              </span>
-                            )}
-                            {pendingAdd.registerDate && (
-                              <span className="text-[9px] text-app-subtext whitespace-nowrap">
-                                最近股权登记日 <span className="font-mono text-app-rowtext">{pendingAdd.registerDate}</span>
-                              </span>
-                            )}
-                          </div>
-                          {years.length > 0 ? (
-                            <>
-                              {/* 列表式展示：每年一行，字段全称，表格区可滚动避免撑出屏幕 */}
-                              <div className="max-h-[190px] overflow-y-auto custom-scrollbar border border-app-border rounded-md">
-                                <table className="w-full text-[10px] border-separate border-spacing-0 font-mono">
-                                  <thead className="sticky top-0 z-10">
-                                    <tr className="bg-app-input text-app-subtext">
-                                      <th className="px-1.5 py-1 text-left font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">年份</th>
-                                      <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">每股派息</th>
-                                      <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">现金分红总额</th>
-                                      <th className="px-1.5 py-1 text-right font-medium border-b border-app-border border-r border-app-border whitespace-nowrap">归母净利润</th>
-                                      <th className="px-1.5 py-1 text-right font-medium border-b border-app-border whitespace-nowrap">股利支付率</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {years.map(y => {
-                                      const total = pendingAdd.dividendTotalByYear?.[y];
-                                      const profit = pendingAdd.parentNetProfitByYear?.[y];
-                                      const isCurrent = y === dividendYearRight;
-                                      return (
-                                        <tr key={y} className={isCurrent ? 'bg-indigo-500/10' : ''}>
-                                          <td className={`px-1.5 py-0.5 text-left border-b border-app-border border-r border-app-border ${isCurrent ? 'text-indigo-400 font-bold' : 'text-app-subtext'}`}>{y}</td>
-                                          <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">¥{formatPrice(pendingAdd.dividendByYear[y], pendingAdd.name)}</td>
-                                          <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">{formatYiAmount(total)}</td>
-                                          <td className="px-1.5 py-0.5 text-right border-b border-app-border border-r border-app-border text-app-rowtext">{formatYiAmount(profit)}</td>
-                                          <td className="px-1.5 py-0.5 text-right border-b border-app-border text-app-rowtext">{formatPayoutRatio(total, profit)}</td>
-                                        </tr>
-                                      );
-                                    })}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-[11px] leading-snug text-app-subtext">
-                              未查到分红数据，可重新拉取，或稍后用「自动获取分红」补全
-                            </div>
-                          )}
-                          <div className="mt-1.5 text-[10px] text-app-subtext">
-                            {dividendYearRight} 年股息率：
-                            <span className="font-mono text-indigo-400">{rate !== null ? `${rate.toFixed(2)}%` : '-'}</span>
-                            {rate !== null && (
-                              <span className="ml-1">
-                                （¥{formatPrice(rightDiv, pendingAdd.name)} / ¥{formatPrice(pendingAdd.price, pendingAdd.name)}）
-                              </span>
-                            )}
-                          </div>
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
+                {/* 拉取结果：行情 + 分红：与「登记日」浮窗共用同一份实现 */}
+                <StockDividendDetailCard
+                  name={pendingAdd.name}
+                  price={pendingAdd.price}
+                  changePercent={pendingAdd.changePercent}
+                  high={pendingAdd.high}
+                  low={pendingAdd.low}
+                  dividendByYear={pendingAdd.dividendByYear}
+                  dividendTotalByYear={pendingAdd.dividendTotalByYear}
+                  parentNetProfitByYear={pendingAdd.parentNetProfitByYear}
+                  registerDate={pendingAdd.registerDate}
+                  currentYear={dividendYearRight}
+                />
 
                 {/* 可编辑：名称 / 链接 / 标签 */}
                 <div className="space-y-2 mt-3">
@@ -9447,6 +9569,72 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         </div>
       )}
 
+      {/* 点击「登记日」：跟随该单元格的小浮窗，内容与添加股票确认弹窗同一张分红明细卡 */}
+      {regDatePanel && (() => {
+        const s = stocks.find(x => x.id === regDatePanel.stockId);
+        if (!s) return null;
+        return createPortal(
+          <div
+            ref={regDatePanelRef}
+            role="dialog"
+            style={{ top: regDatePanel.top, left: regDatePanel.left, width: `min(420px, calc(100vw - 24px))` }}
+            className="fixed z-[10002] bg-app-card border border-app-border rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.55)] p-2 text-[10px] text-app-text"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-1 pb-1.5">
+              <span className="truncate font-bold text-app-text">{s.name}</span>
+              <span className="font-mono text-[9px] text-app-subtext">{s.code}</span>
+            </div>
+            <StockDividendDetailCard
+              name={s.name}
+              price={s.price || 0}
+              changePercent={s.changePercent || 0}
+              high={s.high || 0}
+              low={s.low || 0}
+              dividendByYear={s.dividendByYear}
+              dividendTotalByYear={s.dividendTotalByYear}
+              parentNetProfitByYear={s.parentNetProfitByYear}
+              registerDate={s.registerDate}
+              currentYear={dividendYearRight}
+            />
+          </div>,
+          document.body,
+        );
+      })()}
+
+      {/* 长按播报：设置「几日内不再播报该股该类型」（Portal 到 body，按被按条目定位） */}
+      {tickerMuteMenu && createPortal(
+        <div
+          ref={tickerMutePanelRef}
+          role="dialog"
+          style={{ top: tickerMuteMenu.top, left: tickerMuteMenu.left }}
+          className="fixed z-[10002] bg-app-card border border-app-border rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.55)] py-2 px-2 text-[10px] text-app-text w-[196px]"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="text-center text-[9px] text-app-subtext leading-none truncate">
+            {tickerMuteMenu.name || '-'} · 不展示「{tickerMuteLabel(tickerMuteMenu.kind, tickerMuteMenu.dir)}」播报
+          </div>
+          <div className="my-1.5 h-px bg-app-border" />
+          <div className="flex items-center gap-0.5 rounded-lg bg-app-input p-0.5">
+            {[1, 2, 3, 5, 10].map(n => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => setTickerMuteDays(n)}
+                className="flex-1 px-1 py-0.5 rounded-md text-[10px] text-center whitespace-nowrap text-app-subtext hover:text-app-text hover:bg-app-card/60 transition-colors"
+              >{n}天</button>
+            ))}
+          </div>
+          <div className="my-1.5 h-px bg-app-border" />
+          <button
+            type="button"
+            onClick={clearTickerMuteForMenu}
+            className="w-full px-1 py-0.5 rounded-md text-[10px] text-center text-indigo-400 hover:bg-indigo-500/10 transition-colors"
+          >恢复显示该播报</button>
+        </div>,
+        document.body,
+      )}
+
       {/* 页面底部请求计数器 */}
       {showRequestStats && (
       <div
@@ -9459,18 +9647,19 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              title="盈利统计"
+              title={bottomBarView === 'request' ? '单击切回盈利统计（长按进全屏）' : '单击切换到请求统计（长按进全屏盈利统计）'}
               {...barBtnLongPress.bind}
               onClick={(e) => {
                 e.stopPropagation();
                 // 长按已打开全屏面板：这次 click 只做收尾
                 if (barBtnLongPress.swallowClick()) return;
-                setShowProfitPanel(v => !v);
+                // 单击：在「盈利统计 / 请求统计」两个视图之间切换（请求统计为隐藏功能）
+                setBottomBarView(v => (v === 'request' ? 'profit' : 'request'));
               }}
               className="flex items-center gap-2 text-[10px] text-app-subtext hover:text-app-text transition-colors shrink-0"
             >
               <BarChart3 size={14} />
-              <span className="font-bold">盈利统计</span>
+              <span className="font-bold">{bottomBarView === 'request' ? '请求统计' : '盈利统计'}</span>
             </button>
             {bottomBarView === 'request' ? (
               <div className="flex items-center gap-3 text-[10px] whitespace-nowrap">

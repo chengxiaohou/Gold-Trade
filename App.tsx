@@ -24,7 +24,7 @@ import { HoldingState, OrderState, SimulationResult, AIAnalysisState, TradeRecor
 import { safeSetItem, freeCacheSpace } from './services/storageSafe';
 import { useLongPress } from './hooks/useLongPress';
 
-const APP_VERSION = 'v2.18.261';
+const APP_VERSION = 'v2.18.262';
 
 // 确认浮窗里「一个云端文件」的对比行：
 //   items      = 本地 vs 基线（上传时就是要上传的改动）
