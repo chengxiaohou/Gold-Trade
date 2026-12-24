@@ -24,7 +24,7 @@ import { HoldingState, OrderState, SimulationResult, AIAnalysisState, TradeRecor
 import { safeSetItem, freeCacheSpace } from './services/storageSafe';
 import { useLongPress } from './hooks/useLongPress';
 
-const APP_VERSION = 'v2.18.260';
+const APP_VERSION = 'v2.18.261';
 
 // 确认浮窗里「一个云端文件」的对比行：
 //   items      = 本地 vs 基线（上传时就是要上传的改动）
@@ -276,6 +276,16 @@ export default function App() {
 
   // 标题长按切换页面（黄金页入口）：判定统一走 useLongPress（移动端不依赖 leave/cancel）
   const titleLongPress = useLongPress(() => togglePage());
+
+  // 股票页右上角按钮排是否收起：状态放在 App，才能让展开态那一排里的「设置」按钮长按也收起整排（设备本地记忆）
+  const [stockHeaderActionsCollapsed, setStockHeaderActionsCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('stock_header_actions_collapsed') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('stock_header_actions_collapsed', stockHeaderActionsCollapsed ? '1' : '0'); } catch { /* ignore */ }
+  }, [stockHeaderActionsCollapsed]);
+  // 长按「设置」按钮：切换这一排按钮的展开/收起（点按仍是打开设置弹窗）
+  const stockHeaderSettingsLongPress = useLongPress(() => setStockHeaderActionsCollapsed(v => !v));
 
   // --- Stock State ---
   const [stocks, setStocks] = useState<StockEntry[]>(() => {
@@ -2520,9 +2530,15 @@ export default function App() {
               <Sheet size={16} />
           </button>
           <button 
-              onClick={() => openSettings('general')}
+              {...stockHeaderSettingsLongPress.bind}
+              onContextMenu={(e) => { e.preventDefault(); stockHeaderSettingsLongPress.trigger(); }}
+              onClick={() => {
+                // 长按已收起这一排按钮：这次 click 只做收尾，不再打开设置弹窗
+                if (stockHeaderSettingsLongPress.swallowClick()) return;
+                openSettings('general');
+              }}
               className="flex items-center justify-center bg-app-card border border-app-border text-app-subtext rounded-md hover:text-app-text hover:border-app-border transition-colors w-7 h-7"
-              title="设置"
+              title="设置（长按收起这一排按钮）"
             >
               <Settings size={16} />
           </button>
@@ -3100,6 +3116,8 @@ export default function App() {
             uploadButton={renderStockUploadButton()}
             cloudPopover={renderCloudConfirmPopover()}
             onOpenSettings={() => openSettings('general')}
+            headerActionsCollapsed={stockHeaderActionsCollapsed}
+            onHeaderActionsCollapsedChange={setStockHeaderActionsCollapsed}
             memoButton={renderStockMemoButton()}
             appVersion={APP_VERSION}
             onTogglePage={togglePage}

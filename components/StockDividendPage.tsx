@@ -309,6 +309,10 @@ interface StockDividendPageProps {
   // 保证按钮排收起时点击上传/下载也能弹出确认框（不能放进 actionButtons，收起后它不会被渲染）
   cloudPopover?: React.ReactNode;
   onOpenSettings?: () => void; // 打开设置弹窗（收起态只剩设置按钮时点它直接开弹窗）
+  // 右上角按钮排是否收起。状态由 App 持有：展开态那一排里的「设置」按钮在 App 侧，
+  // 长按它也要能收起整排，所以收起状态必须放在两边都能访问的层。
+  headerActionsCollapsed?: boolean;
+  onHeaderActionsCollapsedChange?: (collapsed: boolean) => void;
   memoButton?: React.ReactNode; // 交易备忘录按钮：渲染在加号按钮左侧
   appVersion?: string;
   onTogglePage?: () => void;
@@ -2505,7 +2509,7 @@ const getRequestLogSnapshot = () => requestLogService.getSnapshot();
 // 因此改为纯色背景类，交给合成层处理，滚动更顺滑。
 const STALE_BOLL_CLS = 'bg-app-input hover:bg-app-input/70';
 
-export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, onStocksChange, isAdding, onCloseAdding, visibleColumns, dividendRateColumns, colorRanges, tagColors = {}, onTagColorsChange, maxWidth = 942, onMaxWidthChange, autoRefreshInterval = 60, bollRequestInterval = 1000, tickerUpThreshold = TICKER_DEFAULT_THRESHOLD, tickerDownThreshold = TICKER_DEFAULT_THRESHOLD, tickerMaxPerStock = TICKER_DEFAULT_MAX_PER_STOCK, pendingNearPct = PENDING_NEAR_MATCH_PCT, tickerMinProfit = TICKER_DEFAULT_MIN_PROFIT, divRateHoverEnabled = false, popupBackdropEnabled = false, actionButtons, uploadButton, cloudPopover, onOpenSettings, memoButton, appVersion, onTogglePage, apiSource = 'tencent' as ApiSource, tagParams = DEFAULT_TAG_PARAMS, customTags = [], onResetStocks, resetSignal, dividendYearLeft = 2024, dividendYearRight = 2025, sortMode = 'default', onSortModeChange, memo, memoUpdatedAt, memoBaseline, memoOpen, onMemoClose, onMemoChange, onMemoUpload, buyOrderPlaceholder = '记录本次挂单的思路策略', sellOrderPlaceholder = '记录本次挂单的思路策略', showRequestStats = true, showAccountPage = false, onCloseAccountPage, ledgerMap, onLedgerMapChange, onExportFullBackup, onImportFullBackup, onBacktestPresetsDirty, stockTotalCapital = 0, onStockTotalCapitalChange }) => {
+export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, onStocksChange, isAdding, onCloseAdding, visibleColumns, dividendRateColumns, colorRanges, tagColors = {}, onTagColorsChange, maxWidth = 942, onMaxWidthChange, autoRefreshInterval = 60, bollRequestInterval = 1000, tickerUpThreshold = TICKER_DEFAULT_THRESHOLD, tickerDownThreshold = TICKER_DEFAULT_THRESHOLD, tickerMaxPerStock = TICKER_DEFAULT_MAX_PER_STOCK, pendingNearPct = PENDING_NEAR_MATCH_PCT, tickerMinProfit = TICKER_DEFAULT_MIN_PROFIT, divRateHoverEnabled = false, popupBackdropEnabled = false, actionButtons, uploadButton, cloudPopover, onOpenSettings, headerActionsCollapsed = false, onHeaderActionsCollapsedChange, memoButton, appVersion, onTogglePage, apiSource = 'tencent' as ApiSource, tagParams = DEFAULT_TAG_PARAMS, customTags = [], onResetStocks, resetSignal, dividendYearLeft = 2024, dividendYearRight = 2025, sortMode = 'default', onSortModeChange, memo, memoUpdatedAt, memoBaseline, memoOpen, onMemoClose, onMemoChange, onMemoUpload, buyOrderPlaceholder = '记录本次挂单的思路策略', sellOrderPlaceholder = '记录本次挂单的思路策略', showRequestStats = true, showAccountPage = false, onCloseAccountPage, ledgerMap, onLedgerMapChange, onExportFullBackup, onImportFullBackup, onBacktestPresetsDirty, stockTotalCapital = 0, onStockTotalCapitalChange }) => {
   // 注入月份滚动条隐藏样式
   useEffect(() => {
     const id = 'profit-month-scroller-style';
@@ -4270,14 +4274,10 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 资金概况的展示档位：按标题行剩余空间动态决定，优先级「仓位 → 剩余 → 已投入 → 总资金」
   // 0=只有仓位，1=+剩余，2=+已投入，3=全部
   const [capitalStatsTier, setCapitalStatsTier] = useState(0);
-  // 顶部操作按钮排：向右滑动收起成单个设置按钮，向左滑动重新展开（设备本地记忆）
-  const [headerActionsCollapsed, setHeaderActionsCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem('stock_header_actions_collapsed') === '1'; } catch { return false; }
-  });
-  useEffect(() => {
-    try { localStorage.setItem('stock_header_actions_collapsed', headerActionsCollapsed ? '1' : '0'); } catch { /* ignore */ }
-  }, [headerActionsCollapsed]);
+  // 顶部操作按钮排：向右滑动收起成单个设置按钮，向左滑动重新展开（设备本地记忆由 App 负责持久化）
   const headerSwipeRef = useRef<{ x: number; y: number; fired: boolean } | null>(null);
+  // 长按「设置」按钮：切换这一排按钮的展开/收起（点按仍是打开设置弹窗）
+  const headerActionsLongPress = useLongPress(() => onHeaderActionsCollapsedChange?.(!headerActionsCollapsed));
   const onHeaderActionsPointerDown = (e: React.PointerEvent) => {
     headerSwipeRef.current = { x: e.clientX, y: e.clientY, fired: false };
   };
@@ -4298,8 +4298,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
       return;
     }
     start.fired = true;
-    if (!headerActionsCollapsed && dx > 0) setHeaderActionsCollapsed(true); // 右滑：收起
-    else if (headerActionsCollapsed && dx < 0) setHeaderActionsCollapsed(false); // 左滑：展开
+    if (!headerActionsCollapsed && dx > 0) onHeaderActionsCollapsedChange?.(true); // 右滑：收起
+    else if (headerActionsCollapsed && dx < 0) onHeaderActionsCollapsedChange?.(false); // 左滑：展开
     if (isEnd) headerSwipeRef.current = null;
   };
   const onHeaderActionsPointerMove = (e: React.PointerEvent) => evalHeaderSwipe(e, false);
@@ -6483,9 +6483,15 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
               {uploadButton}
               <button
                 type="button"
-                onClick={() => onOpenSettings?.()}
+                {...headerActionsLongPress.bind}
+                onContextMenu={(e) => { e.preventDefault(); headerActionsLongPress.trigger(); }}
+                onClick={() => {
+                  // 长按已切换展开/收起：这次 click 只做收尾，不再打开设置弹窗
+                  if (headerActionsLongPress.swallowClick()) return;
+                  onOpenSettings?.();
+                }}
                 className="flex items-center justify-center bg-app-card border border-app-border rounded-md transition-all w-7 h-7 shrink-0 text-app-subtext hover:text-app-text"
-                title="设置（向左滑动展开其余按钮）"
+                title="设置（长按展开其余按钮）"
               >
                 <Settings size={15} />
               </button>
