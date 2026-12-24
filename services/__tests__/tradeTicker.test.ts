@@ -265,4 +265,37 @@ describe('卖出后回落到买点（买回提示）', () => {
     const rebuy = items.find(i => i.kind === 'rebuy');
     expect(rebuy?.lots).toHaveLength(1);
   });
+
+  it('卖出后挂了等额买回单 → 视为已接盘，不再播报买回', () => {
+    const now = Date.now();
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, filledAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, filledAt: 2 }),
+      // 挂了 100 股买回单（未成交、仍在有效期内）
+      mkTrade({ id: 'p1', side: 'buy', price: 10, shares: 100, status: 'pending', createdAt: now - 86_400_000 }),
+    ], 10);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(false);
+  });
+
+  it('挂买只覆盖部分手数 → 仍播报，手数取剩余缺口', () => {
+    const now = Date.now();
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, filledAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, filledAt: 2 }),
+      mkTrade({ id: 'p1', side: 'buy', price: 10, shares: 40, status: 'pending', createdAt: now - 86_400_000 }),
+    ], 10);
+    const rebuy = items.find(i => i.kind === 'rebuy');
+    expect(rebuy?.lots[0].shares).toBe(60);
+  });
+
+  it('买回挂单已过期 → 不算接盘，仍然播报', () => {
+    const now = Date.now();
+    const items = mkRebuy([
+      mkTrade({ id: 'b1', side: 'buy', price: 10, shares: 100, filledAt: 1 }),
+      mkTrade({ id: 's1', side: 'sell', price: 11, shares: 100, filledAt: 2 }),
+      // 已超出 5 天有效期
+      mkTrade({ id: 'p1', side: 'buy', price: 10, shares: 100, status: 'pending', createdAt: now - 10 * 86_400_000 }),
+    ], 10);
+    expect(items.some(i => i.kind === 'rebuy')).toBe(true);
+  });
 });

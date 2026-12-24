@@ -1157,17 +1157,23 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
     }
     linkPressStart.current = null;
   };
+  const fireLinkPress = () => {
+    if (linkPressTimer.current != null) {
+      clearTimeout(linkPressTimer.current);
+      linkPressTimer.current = null;
+    }
+    linkPressStart.current = null;
+    // 定时器与 contextmenu 两条触发路径可能先后命中：1.5s 内只跳一次
+    if (Date.now() - linkPressAt.current < 1500) return;
+    linkPressAt.current = Date.now();
+    const url = stock.link ? buildAmihexinUrl(stock.link) : '';
+    if (url) openScheme(url);
+  };
   const startLinkPress = (x: number, y: number) => {
     if (t.status !== 'pending' || !stock.link) return;
     if (linkPressTimer.current != null) return;
     linkPressStart.current = { x, y };
-    linkPressTimer.current = window.setTimeout(() => {
-      linkPressTimer.current = null;
-      linkPressStart.current = null;
-      linkPressAt.current = Date.now();
-      const url = stock.link ? buildAmihexinUrl(stock.link) : '';
-      if (url) openScheme(url);
-    }, 500);
+    linkPressTimer.current = window.setTimeout(fireLinkPress, 500);
   };
   const moveLinkPress = (x: number, y: number) => {
     const st = linkPressStart.current;
@@ -1323,7 +1329,12 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
               }}
               onTouchMove={(e) => { const touch = e.touches[0]; if (touch) moveLinkPress(touch.clientX, touch.clientY); }}
               onTouchEnd={stopLinkPress}
-              onTouchCancel={stopLinkPress}
+              onContextMenu={(e) => {
+                // 桌面右键：屏蔽系统菜单即可；iOS 长按约 0.5s 会派发 contextmenu，
+                // 用它兜住「定时器被系统 touchcancel 打断」的情况
+                e.preventDefault();
+                if (Date.now() - linkLastTouchAt.current < 1200 && t.status === 'pending' && stock.link) fireLinkPress();
+              }}
               onMouseDown={(e) => {
                 if (Date.now() - linkLastTouchAt.current < 800) return;
                 if (e.button === 0) startLinkPress(e.clientX, e.clientY);
@@ -3574,22 +3585,27 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
   // 这些都会把 600ms 计时器提前清掉（表现为手机端长按完全没反应）。
   // 触摸与鼠标分开处理（touchstart/touchmove + mousedown/mouseup），是最稳的组合。
   const NAME_LONG_PRESS_MOVE_TOLERANCE = 12;
+  // 真正执行长按动作（有链接→跳公告；无链接→进编辑态）。定点触发，供定时器与 contextmenu 两条路径共用
+  const fireNameLongPress = (stock: StockEntry) => {
+    if (nameLongPressTimerRef.current !== null) {
+      clearTimeout(nameLongPressTimerRef.current);
+      nameLongPressTimerRef.current = null;
+    }
+    nameLongPressStartRef.current = null;
+    nameLongPressAtRef.current = Date.now();
+    const cur = stocks.find(s => s.id === stock.id) || stock;
+    if (cur.link) {
+      const finalUrl = buildAmihexinUrl(cur.link);
+      if (finalUrl) openScheme(finalUrl);
+    } else {
+      // 没有链接：长按进入该行编辑态（可补链接/改名称）
+      beginRowEdit(cur);
+    }
+  };
   const startNameLongPress = (stock: StockEntry, x: number, y: number) => {
     if (nameLongPressTimerRef.current !== null) return;
     nameLongPressStartRef.current = { x, y };
-    nameLongPressTimerRef.current = window.setTimeout(() => {
-      nameLongPressTimerRef.current = null;
-      nameLongPressStartRef.current = null;
-      nameLongPressAtRef.current = Date.now();
-      const cur = stocks.find(s => s.id === stock.id) || stock;
-      if (cur.link) {
-        const finalUrl = buildAmihexinUrl(cur.link);
-        if (finalUrl) openScheme(finalUrl);
-      } else {
-        // 没有链接：长按进入该行编辑态（可补链接/改名称）
-        beginRowEdit(cur);
-      }
-    }, 600);
+    nameLongPressTimerRef.current = window.setTimeout(() => fireNameLongPress(stock), 600);
   };
   // 位移超过阈值即取消（手指滑动 = 想滚动列表，不该触发长按）
   const moveNameLongPress = (x: number, y: number) => {
@@ -7007,7 +7023,13 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     className={`px-1 py-1.5 align-middle sticky left-[36px] z-10 ${hasOpenPopup(stock.id) ? 'bg-app-hover' : 'bg-app-card'} group-hover:bg-app-hover cursor-pointer select-none border-r border-app-border transition-colors hover:bg-app-input/50`}
                     // 名称列要支持长按跳链接（无链接则进编辑态）：禁用长按选中文字/系统菜单，否则移动端会先触发文字选择把长按吃掉
                     style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
-                    onContextMenu={(e) => e.preventDefault()}
+                    onContextMenu={(e) => {
+                      // 桌面右键：只屏蔽系统菜单，不触发长按动作
+                      e.preventDefault();
+                      // iOS 长按约 0.5s 会派发 contextmenu：用它作为第二条触发路径，
+                      // 即使系统的 touchcancel 把计时器打断，长按也能生效
+                      if (Date.now() - lastTouchAtRef.current < 1200 && editingId !== stock.id) fireNameLongPress(stock);
+                    }}
                     // 长按热区 = 整个单元格（名称、代码、空白处都算）
                     // 触摸与鼠标分开绑定：移动端用 touch* 判定（比 pointer* 稳），桌面用 mouse*
                     onTouchStart={(e) => {
@@ -7018,7 +7040,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     }}
                     onTouchMove={(e) => { const t = e.touches[0]; if (t) moveNameLongPress(t.clientX, t.clientY); }}
                     onTouchEnd={stopNameLongPress}
-                    onTouchCancel={stopNameLongPress}
                     onMouseDown={(e) => {
                       // 触摸后浏览器会补发 mousedown，忽略它，避免抬手后又起一个长按计时器
                       if (Date.now() - lastTouchAtRef.current < 800) return;

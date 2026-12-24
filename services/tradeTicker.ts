@@ -115,22 +115,28 @@ const pendingSideLabel = (t: StockTrade): string => `挂${t.side === 'sell' ? '�
  *   - 按成交时间顺序扫描；卖出进入「待回补栈」；
  *   - 之后的买入优先回补**最近一笔**还没补满的卖出（LIFO，与 matchDtSell 取 lots 末尾一致）；
  *   - 份额被补满的卖出视为已接盘，不再提示买回。
+ * 参与回补的买入既包括已成交的买入，也包括仍然有效的挂买（未过期）：
+ * 挂了买回单就说明已经打算接盘，不该再反复提示「回落至买点」。
  * 返回只包含「仍有缺口」的卖出（id → 剩余未被回补的份额）。
  */
-function uncoveredSellShares(trades: StockTrade[]): Map<string, number> {
+function uncoveredSellShares(trades: StockTrade[], now: number): Map<string, number> {
   const sorted = trades
     .filter(t => !t.isDeleted)
     .sort((a, b) => buyDateOf(a) - buyDateOf(b));
   const openSells: Array<{ id: string; rest: number }> = [];
   for (const t of sorted) {
-    if (t.status !== 'filled') continue;
     let shares = t.shares ?? 0;
     if (shares <= 0) continue;
     if (t.side === 'sell') {
+      if (t.status !== 'filled') continue;
       openSells.push({ id: t.id, rest: shares });
       continue;
     }
-    // 买入：优先回补最近的一笔未补满卖出
+    // 买入：已成交，或仍有效（未过期、未合并）的挂买，都算作接盘
+    const isFilled = t.status === 'filled';
+    const isActivePending = t.status === 'pending' && !t.isMerged && isPendingTradeActive(t, now);
+    if (!isFilled && !isActivePending) continue;
+    // 优先回补最近的一笔未补满卖出
     while (shares > 0 && openSells.length > 0) {
       const s = openSells[openSells.length - 1];
       const take = Math.min(shares, s.rest);
@@ -280,8 +286,9 @@ export function buildTickerItems(stocks: StockEntry[], opts: TickerOptions = {})
       .sort((a, b) => buyDateOf(b) - buyDateOf(a));
     if (sellTrades.length > 0) {
       const buyPoints = trades.filter(t => t.side === 'buy' && t.status === 'filled' && !t.isDeleted && (t.price ?? 0) > 0);
-      // 与做T配对同源的反向检查：这笔卖出若已被之后的买入等额/超额回补，说明已经接盘，不再提示买回
-      const uncovered = uncoveredSellShares(trades);
+      // 与做T配对同源的反向检查：这笔卖出若已被之后的买入（含仍有效的挂买）等额/超额回补，
+      // 说明已经接盘或已经挂单等着接盘，不再提示买回
+      const uncovered = uncoveredSellShares(trades, now);
       const usedBuyIds = new Set<string>();
       for (const sell of sellTrades) {
         if (rebuyLots.length >= maxPerStock) break;
