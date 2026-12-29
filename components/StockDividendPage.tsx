@@ -2509,6 +2509,62 @@ const getRequestLogSnapshot = () => requestLogService.getSnapshot();
 // 因此改为纯色背景类，交给合成层处理，滚动更顺滑。
 const STALE_BOLL_CLS = 'bg-app-input hover:bg-app-input/70';
 
+// 交易弹窗持仓概要卡片的「BOLL 行」（第三行）：与上方两行同风格的三列单元格。
+// 展示口径与列表页 BOLL 单元格完全一致（SSOT）：轨道标签/箭头/连续天数来自 buildBollBandTextParts，
+// 轨道判定来自 getBollPosition。三列等分，每列两行（轨道标签 / 轨道价），窄屏不溢出。
+// 第三项「距轨道%」默认隐藏：鼠标悬停整行时临时展示；触屏端单击整行切换固定展示/隐藏。
+const BollPeriodSummary: React.FC<{
+  periods: { key: BollPeriod; data: BollData | null }[];
+  price: number;
+  stockName?: string;
+}> = ({ periods, price, stockName }) => {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const pointerTypeRef = useRef<string>('');
+  const showPercent = hovered || pinned;
+  return (
+    <div
+      className="px-2.5 py-2 grid grid-cols-3 gap-1"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onPointerDown={(e) => { pointerTypeRef.current = e.pointerType; }}
+      onClick={() => { if (pointerTypeRef.current === 'touch') setPinned(v => !v); }}
+    >
+      {periods.map(({ key, data }) => {
+        const pos = price > 0 ? getBollPosition(data, price) : null;
+        const bandColor = pos?.band === 'upper' ? 'text-brand-red' : pos?.band === 'lower' ? 'text-brand-green' : 'text-blue-500';
+        const display = pos ? classifyBollBandDisplay(pos.band, pos.percent) : null;
+        // 连续天数仅日线统计（与列表单元格一致）：日中不参与计数
+        const explain: BollStreakExplain | null = key === 'daily' && pos
+          ? explainBollBandStreak(data?.klines, pos.band === 'mid' ? 'upper' : pos.band)
+          : null;
+        const streak = pos && pos.band !== 'mid' ? explain?.streak ?? 0 : 0;
+        const parts = pos && display ? buildBollBandTextParts(key, pos.band, display, streak) : null;
+        const bandValue = pos && data ? (pos.band === 'upper' ? data.upper : pos.band === 'lower' ? data.lower : data.mid) : undefined;
+        const percentStr = pos ? `${pos.percent >= 0 ? '+' : ''}${pos.percent.toFixed(2)}%` : '-';
+        return (
+          <div key={key} className="flex flex-col items-center gap-0.5">
+            {pos ? (
+              <>
+                <span className={`text-[11px] font-bold leading-none whitespace-nowrap ${bandColor}`}>
+                  {parts?.streakText ? <span className="text-[10px] font-semibold mr-0.5">{parts.streakText}</span> : ''}
+                  {parts?.arrowBefore}{parts?.label}{parts?.arrowAfter}
+                </span>
+                <span className="font-mono text-[10px] leading-none whitespace-nowrap">
+                  <span className={`font-bold ${bandColor}`}>{bandValue != null ? formatPrice(bandValue, stockName) : '-'}</span>
+                  {showPercent && <span className="text-app-subtext ml-1">{percentStr}</span>}
+                </span>
+              </>
+            ) : (
+              <span className="text-app-subtext text-[11px]">-</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 // 播报静音面板里的「类型」文案：持仓条目按涨跌方向区分，其余按条目类型
 const tickerMuteLabel = (kind: TickerKind, dir: 'up' | 'down'): string => {
   if (kind === 'position') return dir === 'up' ? '上涨' : '下跌';
@@ -8871,33 +8927,11 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             <div className="px-3 py-3 space-y-3 bg-app-card overflow-y-auto custom-scrollbar" style={{ maxHeight: tradeBodyMaxH ?? undefined }}>
               {/* 当前持仓概要 */}
               <div className="border border-app-border rounded-lg divide-y divide-app-border bg-app-input/50">
-                <div className="grid grid-cols-5 gap-1 px-2.5 pb-2 pt-1.5">
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">现价</span>
-                      <span className={`font-mono font-bold text-[11px] ${marketPrice > 0 && posShares > 0 ? priceColor(marketPrice, costBasis) : 'text-app-text'}`}>{marketPrice > 0 ? fmtP(marketPrice) : '-'}</span>
-                    </div>
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最高</span>
-                      <span className={`font-mono font-bold text-[11px] ${s.high > 0 ? 'text-brand-red' : 'text-app-text'}`}>{s.high > 0 ? fmtP(s.high) : '-'}</span>
-                    </div>
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最低</span>
-                      <span className={`font-mono font-bold text-[11px] ${s.low > 0 ? 'text-brand-green' : 'text-app-text'}`}>{s.low > 0 ? fmtP(s.low) : '-'}</span>
-                    </div>
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">持仓均价</span>
-                      <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costBasis > 0 ? priceColor(costBasis, marketPrice, true) : 'text-app-text'}`}>{posShares > 0 && costBasis > 0 ? fmtP(costBasis) : '-'}</span>
-                    </div>
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">回本价</span>
-                      <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costBasis > 0 ? priceColor(breakEven, marketPrice, true) : 'text-app-text'}`}>{posShares > 0 && costBasis > 0 ? fmtP(breakEven) : '-'}</span>
-                    </div>
-                  </div>
                 <div className="px-2.5 pt-1.5 pb-2 grid grid-cols-5 gap-1">
                   <div className="flex flex-col items-center gap-0.5">
                     <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">股息率</span>
                     {/* 与列表页持仓列同口径：按持仓成本的股息率（分红 / 持仓均价）；高于现价股息率显红，反之显绿 */}
-                    <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costDivRate > 0 && priceDivRate > 0 && Math.abs(costDivRate - priceDivRate) >= 0.005 ? (costDivRate > priceDivRate ? 'text-brand-red' : 'text-brand-green') : 'text-app-text'}`}>{posShares > 0 && costDivRate > 0 ? `${costDivRate.toFixed(2)}%` : '-'}</span>
+                    <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costDivRate > 0 && priceDivRate > 0 && Math.abs(costDivRate - priceDivRate) >= 0.005 ? (costDivRate > priceDivRate ? 'text-brand-red' : 'text-brand-green') : 'text-app-subtext'}`}>{posShares > 0 && costDivRate > 0 ? `${costDivRate.toFixed(2)}%` : '-'}</span>
                   </div>
                   <div className="flex flex-col items-center gap-0.5">
                     <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">浮动盈亏</span>
@@ -8920,6 +8954,38 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     <span className="font-mono font-bold text-[11px] text-app-subtext">{marketPrice > 0 ? totalValue.toLocaleString('zh-CN', { maximumFractionDigits: 0 }) : '-'}</span>
                   </div>
                 </div>
+                <div className="grid grid-cols-5 gap-1 px-2.5 pb-2 pt-1.5">
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">现价</span>
+                    <span className={`font-mono font-bold text-[11px] ${marketPrice > 0 && posShares > 0 ? priceColor(marketPrice, costBasis) : 'text-app-text'}`}>{marketPrice > 0 ? fmtP(marketPrice) : '-'}</span>
+                  </div>
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最高</span>
+                    <span className={`font-mono font-bold text-[11px] ${s.high > 0 ? 'text-brand-red' : 'text-app-text'}`}>{s.high > 0 ? fmtP(s.high) : '-'}</span>
+                  </div>
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">最低</span>
+                    <span className={`font-mono font-bold text-[11px] ${s.low > 0 ? 'text-brand-green' : 'text-app-text'}`}>{s.low > 0 ? fmtP(s.low) : '-'}</span>
+                  </div>
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">持仓均价</span>
+                    <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costBasis > 0 ? priceColor(costBasis, marketPrice, true) : 'text-app-text'}`}>{posShares > 0 && costBasis > 0 ? fmtP(costBasis) : '-'}</span>
+                  </div>
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">回本价</span>
+                    <span className={`font-mono font-bold text-[11px] ${posShares > 0 && costBasis > 0 ? priceColor(breakEven, marketPrice, true) : 'text-app-text'}`}>{posShares > 0 && costBasis > 0 ? fmtP(breakEven) : '-'}</span>
+                  </div>
+                </div>
+                {/* 第三行：BOLL 日/周/月三组（与列表页 BOLL 单元格同一展示口径，风格与上方两行一致） */}
+                <BollPeriodSummary
+                  periods={[
+                    { key: 'daily', data: s.bollHidden ? null : stockBollMap.get(s.id)?.daily ?? null },
+                    { key: 'weekly', data: s.bollHidden ? null : stockBollMap.get(s.id)?.weekly ?? null },
+                    { key: 'monthly', data: s.bollHidden ? null : stockBollMap.get(s.id)?.monthly ?? null },
+                  ]}
+                  price={marketPrice > 0 ? marketPrice : (s.price || 0)}
+                  stockName={s.name}
+                />
               </div>
 
               {/* 交易方向：买入/卖出 */}
