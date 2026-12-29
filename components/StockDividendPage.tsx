@@ -8881,8 +8881,6 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             : abs.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           return `${v >= 0 ? '+' : '-'}${str}`;
         };
-        // 当前持仓总金额（市值 = 持仓 × 现价）
-        const totalValue = marketPrice > 0 ? posShares * marketPrice : 0;
         // 卖出数量上限：编辑模式下"视作未发生这笔交易"，回退其持仓影响后再限制（买入已回退则更严，卖出已回退则放宽）
         const editingCap = (() => {
           if (addTradeSide !== 'sell') return undefined;
@@ -8950,8 +8948,9 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                     <span className="font-mono font-bold text-[11px] text-app-subtext">{posShares}</span>
                   </div>
                   <div className="flex flex-col items-center gap-0.5">
-                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">总金额</span>
-                    <span className="font-mono font-bold text-[11px] text-app-subtext">{marketPrice > 0 ? totalValue.toLocaleString('zh-CN', { maximumFractionDigits: 0 }) : '-'}</span>
+                    <span className="text-[9px] uppercase font-bold text-app-subtext tracking-wider">总投入</span>
+                    {/* 与列表页「仓位」列同口径：持仓 × 持仓成本（已投入成本金额，不含浮盈浮亏），非市值 */}
+                    <span className="font-mono font-bold text-[11px] text-app-subtext">{posShares > 0 && costBasis > 0 ? Math.round(posShares * costBasis).toLocaleString('zh-CN') : '-'}</span>
                   </div>
                 </div>
                 <div className="grid grid-cols-5 gap-1 px-2.5 pb-2 pt-1.5">
