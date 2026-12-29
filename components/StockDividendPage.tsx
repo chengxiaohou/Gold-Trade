@@ -15,7 +15,7 @@ import { safeSetItem } from '../services/storageSafe';
 import { useLongPress } from '../hooks/useLongPress';
 import { StockAccountPage } from './StockAccountPage';
 import type { StockLedgerMap } from '../services/stockLedgerStore';
-import { calcRealizedPnlForRange, calcPositionFromTrades, calcPositionView, calcDtPnlForTrades, calcAvgPnlForTrades, calcTradeFees, tradeAmountFormula, estimatePendingSell, isEtf, roundCost, type PnlCalcMode, type DtPair } from '../services/realizedPnl';
+import { calcRealizedPnlForRange, calcPositionFromTrades, calcPositionView, calcDtPnlForTrades, calcAvgPnlForTrades, calcTradeFees, tradeAmountFormula, estimatePendingSell, estimateBuyProfitAtPrice, formatEstProfit, isEtf, roundCost, type PnlCalcMode, type DtPair } from '../services/realizedPnl';
 import { analyzeKlinePatterns, analyzeKlinePatternsAt, analyzeDailySignals, analyzeFengSignals, isTodayVolumeEligible, analyzeMarketConditions, analyzeEnvironment, volBucket, buildLatestShrinkTags, buildShrinkTagsForModule, selectEnvDisplayTags, buildBreakExplainLines, latestBarFingerprint, analyzeKlineCombo, classifyVolumeAt, analyzeStandEvents, dividendRateForDay, PATTERN_CHIP_CLS as patChipCls, VOLUME5_CHIP_CLS as VOLDAY_CLS, CHIP_CLS_GREEN as greenCls, CHIP_SEL_GREEN as greenSelCls, type KlineVolume5, type StandEvent } from '../services/tagAnalyzers';
 import type { KlinePattern, DailySignal, FengDaySignal, MarketEvent, EnvTag, EnvResult, PatternCombo } from '../services/tagAnalyzers';
 import { toggleTradeStatus, removeTrade, tradePriceGapPct, dividendRateAtPrice, formatDividendRatePair } from '../services/stockTradeOps';
@@ -1140,10 +1140,12 @@ interface TradeRecordRowProps {
   pairMap?: Record<string, DtPair[]>;
   // 做T模式：买入 id → { original, matched }，matched >= original 表示该买入已被卖出全部对冲
   buyMatchMap?: Record<string, { original: number; matched: number }>;
+  // 买入成交行：按现价预估的浮盈（与「卖出挂单」预估同一口径，由上层统一计算）
+  buyEstMap?: Record<string, number>;
   // 是否计入税费（含税模式下每条记录展示税费详情）
   taxEnabled?: boolean;
 }
-const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendingMap, onToggle, onEdit, onDelete, onSetTTL, onTTLPanelChange, errIds, pairMap, buyMatchMap, taxEnabled }) => {
+const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendingMap, buyEstMap, onToggle, onEdit, onDelete, onSetTTL, onTTLPanelChange, errIds, pairMap, buyMatchMap, taxEnabled }) => {
   const [confirming, setConfirming] = useState(false);
   const [ttlPanelOpen, setTtlPanelOpen] = useState(false);
   const [ttlPanelPinned, setTtlPanelPinned] = useState(false);
@@ -1279,7 +1281,13 @@ const TradeRecordRow: React.FC<TradeRecordRowProps> = ({ t, stock, pnlMap, pendi
             ) : t.side === 'sell' && t.status === 'pending' && !!pendingMap && pendingMap[t.id] !== undefined ? (
               // 卖出挂单：预估获利（橙色，与「挂卖」状态徽标同色）同样来自同一移动加权/做T口径，与成交共用一套算法，仅颜色区分
               <span className="font-mono text-[10px] text-orange-400">
-                {`${pendingMap[t.id] >= 0 ? '+' : ''}${fmtProfit(pendingMap[t.id])}`}
+                {formatEstProfit(pendingMap[t.id])}
+              </span>
+            ) : t.side === 'buy' && t.status === 'filled' && buyEstMap?.[t.id] !== undefined && buyEstMap[t.id] >= 0 ? (
+              // 买入成交：按现价预估的浮盈（假如此刻以现价卖出），口径与「卖出挂单」预估一致；
+              // 灰色表示「仅预估、未实现」；负浮盈直接隐藏，不展示
+              <span className="font-mono text-[10px] text-app-subtext">
+                {formatEstProfit(buyEstMap[t.id])}
               </span>
             ) : null;
             const tradePairs = pairMap?.[t.id];
@@ -8802,11 +8810,9 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         // 历史记录按展示时间（成交优先，其次创建）从新到旧，保证与行内显示的时间顺序一致
         const sortedTrades = [...trades].sort((a, b) => (b.filledAt ?? b.createdAt) - (a.filledAt ?? a.createdAt));
         const orderAmount = (parseFloat(addTradePrice) || 0) * (parseFloat(addTradeShares) || 0);
-        // 挂单金额展示：消除浮点误差后，小数为 0 则不显示小数，否则保留两位
-        const orderAmtClean = Math.round(orderAmount * 100) / 100;
-        const orderAmountText = Number.isInteger(orderAmtClean)
-          ? orderAmtClean.toLocaleString('zh-CN')
-          : orderAmtClean.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        // 挂单金额展示：始终取整到元，不展示小数（预估盈利单独保留两位小数）
+        const orderAmtClean = Math.round(orderAmount);
+        const orderAmountText = orderAmtClean.toLocaleString('zh-CN');
         const fmtP = (v: number) => formatPrice(v, s.name);
         const noteCls = "no-spinners w-full bg-app-input border border-app-border rounded-lg px-3 py-2 text-[11px] text-app-text outline-none focus:border-brand-yellow/50 focus:ring-1 focus:ring-brand-yellow/50 transition-all placeholder:text-app-subtext/40";
         // 当前持仓概要：统一走 getPositionView（与列表持仓列同源）
@@ -8822,6 +8828,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         const dtPnL = calcDtPnlForTrades(tradesOfS, taxEnabled, s.name);
         const modeIsDt = pnlCalcMode === 'dt';
         const shownPnl = modeIsDt ? dtPnL : recalcPnL;
+        // 买入成交行「按现价预估的浮盈」：统一调用共享函数（内部复用 estimatePendingSell，与挂卖预估同口径）
+        const buyEstMap = estimateBuyProfitAtPrice(tradesOfS, marketPrice, pnlCalcMode, taxEnabled, s.name);
         const realizedPnl = position.realizedTotal;
         // 挂单预览：金额 / 距现价 / 股息率相对持仓成本的差异
         const orderPriceNum = parseFloat(addTradePrice) || 0;
@@ -8881,6 +8889,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
             : abs.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           return `${v >= 0 ? '+' : '-'}${str}`;
         };
+        // 预估类金额（卖出挂单预估盈利）统一由 formatEstProfit 格式化，固定两位小数
+        const fmtEst = formatEstProfit;
         // 卖出数量上限：编辑模式下"视作未发生这笔交易"，回退其持仓影响后再限制（买入已回退则更严，卖出已回退则放宽）
         const editingCap = (() => {
           if (addTradeSide !== 'sell') return undefined;
@@ -9056,10 +9066,10 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                   {/* 与股息率完全同一套字体样式（font-mono font-bold text-[10px] text-app-subtext translate-y-px）：金额 + 收益预估共用「交易额」这一个 label */}
                   <span className="font-mono font-bold text-[10px] text-app-subtext translate-y-px">
                     ¥{orderAmountText}
-                    {/* 卖出方向：紧跟「｜」分割的收益预估（同色同字号、取整到元、无额外空格），悬停复用 T 操作浮窗 */}
+                    {/* 卖出方向：紧跟「｜」分割的收益预估（同色同字号、固定两位小数），悬停复用 T 操作浮窗 */}
                     {orderSellEstimate && (
                       <PairTip pairs={orderSellEstimate.pairs} fmtPrice={fmtP}>
-                        <span>{`｜${fmtPnl(Math.round(orderSellEstimate.pnl))}`}</span>
+                        <span>{`｜${fmtEst(orderSellEstimate.pnl)}`}</span>
                       </PairTip>
                     )}
                   </span>
@@ -9158,6 +9168,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                       stock={s}
                       pnlMap={shownPnl.map}
                       pendingMap={shownPnl.pendingMap}
+                      buyEstMap={buyEstMap}
                       pairMap={modeIsDt ? dtPnL.pairMap : undefined}
                       buyMatchMap={modeIsDt ? dtPnL.buyMatchMap : undefined}
                       errIds={modeIsDt ? dtPnL.errIds : undefined}
@@ -9184,6 +9195,8 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
         // 与交易弹窗保持同一盈利口径：均价 / 做T
         const simpleAvg = calcAvgPnlForTrades(getTrades(s), taxEnabled, s.name);
         const simpleDt = calcDtPnlForTrades(getTrades(s), taxEnabled, s.name);
+        // 买入行「按现价预估浮盈」：与交易弹窗同一共享函数，不在此处另算
+        const simpleBuyEst = estimateBuyProfitAtPrice(getTrades(s), s.price || 0, pnlCalcMode, taxEnabled, s.name);
         return (
           <div
             ref={tradeSimpleRef}
@@ -9200,6 +9213,7 @@ export const StockDividendPage: React.FC<StockDividendPageProps> = ({ stocks, on
                   stock={s}
                   pnlMap={(pnlCalcMode === 'dt' ? simpleDt : simpleAvg).map}
                   pendingMap={(pnlCalcMode === 'dt' ? simpleDt : simpleAvg).pendingMap}
+                  buyEstMap={simpleBuyEst}
                   pairMap={pnlCalcMode === 'dt' ? simpleDt.pairMap : undefined}
                   buyMatchMap={pnlCalcMode === 'dt' ? simpleDt.buyMatchMap : undefined}
                   errIds={pnlCalcMode === 'dt' ? simpleDt.errIds : undefined}

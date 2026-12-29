@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { calcRealizedPnlForRange } from '../realizedPnl';
+import { calcRealizedPnlForRange, estimateBuyProfitAtPrice, estimatePendingSell } from '../realizedPnl';
 import { mkTrade as t } from './test-utils';
 import type { StockTrade } from '../../types';
 
@@ -75,5 +75,36 @@ describe('calcRealizedPnlForRange', () => {
     // 持仓 0（超卖截断），s1 卖出金额 2000 - 成本0×200 = 0？ 实际逻辑 rs=50>0 时 realized=2000-10*200=0
     // 但 rs 计算前为 50 → realized = amt - rc*shares；这里 amt=2000, rc=10, shares=200 → 0
     expect(r.total).toBeCloseTo(0, 5);
+  });
+});
+
+// 买入行「按现价预估浮盈」必须与挂卖预估完全同口径（SSOT）：直接锁定二者数值相等
+describe('estimateBuyProfitAtPrice', () => {
+  const trades = [
+    t({ id: 'b1', side: 'buy', price: 10, shares: 1000, status: 'filled', createdAt: 1 }),
+    t({ id: 'b2', side: 'buy', price: 8, shares: 500, status: 'filled', createdAt: 2 }),
+    t({ id: 's1', side: 'sell', price: 11, shares: 300, status: 'filled', createdAt: 3 }),
+  ];
+
+  it('均价口径：与「按现价卖出该笔股数」的挂卖预估一致', () => {
+    const map = estimateBuyProfitAtPrice(trades, 12, 'avg', false, '测试');
+    for (const bt of trades.filter(x => x.side === 'buy')) {
+      const ref = estimatePendingSell(trades, { price: 12, shares: bt.shares ?? 0 }, 'avg', false, '测试');
+      expect(map[bt.id]).toBeCloseTo(ref!.pnl, 6);
+    }
+  });
+
+  it('做T口径 + 含税：同样与挂卖预估一致', () => {
+    const map = estimateBuyProfitAtPrice(trades, 12, 'dt', true, '测试');
+    for (const bt of trades.filter(x => x.side === 'buy')) {
+      const ref = estimatePendingSell(trades, { price: 12, shares: bt.shares ?? 0 }, 'dt', true, '测试');
+      expect(map[bt.id]).toBeCloseTo(ref!.pnl, 6);
+    }
+  });
+
+  it('价格非法或非买入成交不产生条目', () => {
+    expect(estimateBuyProfitAtPrice(trades, 0)).toEqual({});
+    const map = estimateBuyProfitAtPrice(trades, 12, 'avg', false, '测试');
+    expect(map.s1).toBeUndefined();
   });
 });

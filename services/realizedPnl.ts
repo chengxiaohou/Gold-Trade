@@ -383,6 +383,33 @@ export function estimatePendingSell(
   return pnl === undefined ? null : { pnl, pairs: [] };
 }
 
+// 预估类金额的统一展示格式：带正负号 + 固定两位小数。
+// 所有「预估盈利」（卖出挂单预估、买入行按现价预估等）都必须经此格式化，避免各处位数不一。
+export function formatEstProfit(v: number): string {
+  return `${v >= 0 ? '+' : '-'}${Math.abs(v).toFixed(2)}`;
+}
+
+// 买入成交行「按现价预估的浮盈」：买入 id → 预估收益。
+// 口径与「卖出挂单预估」严格一致——把该笔买入的股数按给定价格卖出，直接复用 estimatePendingSell，
+// 不另写近似公式（是否计税费、移动加权/做T匹配全部由上面两个共享函数决定）。
+// 所有需要展示该数字的地方（交易弹窗历史列表、列表页交易列浮窗等）都必须调用本函数，不得自行计算。
+export function estimateBuyProfitAtPrice(
+  trades: StockTrade[] | undefined,
+  price: number,
+  mode: PnlCalcMode = 'avg',
+  withTax = false,
+  stockName?: string,
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!trades || !(price > 0)) return result;
+  for (const t of trades) {
+    if (t.side !== 'buy' || t.status !== 'filled' || !((t.shares ?? 0) > 0)) continue;
+    const est = estimatePendingSell(trades, { price, shares: t.shares ?? 0 }, mode, withTax, stockName);
+    if (est) result[t.id] = est.pnl;
+  }
+  return result;
+}
+
 const effectiveTime = (t: StockTrade) => t.filledAt ?? t.createdAt;
 
 const dateKeyOf = (ts: number) => {
