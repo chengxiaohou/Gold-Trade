@@ -2529,12 +2529,15 @@ const BollPeriodSummary: React.FC<{
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
   const pointerTypeRef = useRef<string>('');
+  // 只有「悬停可用」的设备（鼠标）才走 hover 临时展示：触屏点击时浏览器会补发 mouseenter，
+  // 若照常置 hovered=true，pinned 再切换也始终为「显示」，表现为单击只能展示、无法隐藏。
+  const canHoverRef = useRef(typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
   const showPercent = hovered || pinned;
   return (
     <div
       className="px-2.5 py-2 grid grid-cols-3 gap-1"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => { if (canHoverRef.current) setHovered(true); }}
+      onMouseLeave={() => { if (canHoverRef.current) setHovered(false); }}
       onPointerDown={(e) => { pointerTypeRef.current = e.pointerType; }}
       onClick={() => { if (pointerTypeRef.current === 'touch') setPinned(v => !v); }}
     >
