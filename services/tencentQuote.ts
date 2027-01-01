@@ -7,6 +7,12 @@ export interface TencentQuote {
   price: number;
   /** 昨收（除权日为除权后参考价）：用于校验前复权缓存是否与行情对齐 */
   prevClose: number;
+  /**
+   * 这行行情自身的交易日（'YYYY-MM-DD'，来自接口的时间字段）。
+   * 周末/节假日/盘前时行情仍停留在上一个交易日，除权检测必须据此判断，
+   * 不能按本地"今天"推断，否则会把正常数据误判为除权。
+   */
+  quoteDate?: string;
   changePercent: number;
   high: number;
   low: number;
@@ -59,11 +65,15 @@ export function parseTencentQuoteLine(line: string): TencentQuote | null {
   if (prevClose > 0) {
     changePercent = ((price - prevClose) / prevClose) * 100;
   }
+  // data[30] 为行情时间（yyyyMMddHHmmss），抽取交易日用于除权检测
+  const dtMatch = (data[30] || '').match(/^(\d{4})(\d{2})(\d{2})/);
+  const quoteDate = dtMatch ? `${dtMatch[1]}-${dtMatch[2]}-${dtMatch[3]}` : undefined;
   return {
     code: match[1],
     name: data[1].replace(/\s/g, ''),
     price,
     prevClose: prevClose || price,
+    quoteDate,
     changePercent,
     high: high || price,
     low: low || price,

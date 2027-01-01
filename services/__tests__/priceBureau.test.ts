@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { priceBureau } from '../priceBureau';
+import { priceBureau, detectPrevCloseDivergence } from '../priceBureau';
 import type { BollData } from '../bollService';
 
 // 固定对齐到"周四盘中"（2026-09-24 10:30 上午交易时段）：
@@ -101,6 +101,43 @@ describe('priceBureau 对外两形态（仅收盘 / 含未收盘）', () => {
     const last = boll!.klines![boll!.klines!.length - 1];
     // 末根应仍是 09-24，不是新合成的今日（09-27）
     expect(last.date).toBe('2026-09-24');
+  });
+});
+
+describe('检测除权除息（detectPrevCloseDivergence）', () => {
+  const bar = (date: string, close: number) => ({ date, open: close, high: close, low: close, close, volume: 0 });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('交易日盘中：缓存昨收与行情昨收不一致 → 判为除权', () => {
+    vi.setSystemTime(new Date('2026-09-24T10:30:00+08:00')); // 周四
+    const info = detectPrevCloseDivergence(bar('2026-09-23', 10), { prevClose: 9.5, quoteDate: '2026-09-24' });
+    expect(info).toEqual({ cachedPrevClose: 10, quotePrevClose: 9.5 });
+  });
+
+  it('周末：行情仍停留在上周五（quoteDate 非今天）→ 不判定，避免误报', () => {
+    vi.setSystemTime(new Date('2026-09-26T10:30:00+08:00')); // 周六
+    expect(detectPrevCloseDivergence(bar('2026-09-25', 10), { prevClose: 9.5, quoteDate: '2026-09-25' })).toBeNull();
+  });
+
+  it('交易日盘前：行情 quoteDate 还是上一交易日 → 不判定', () => {
+    vi.setSystemTime(new Date('2026-09-24T08:30:00+08:00'));
+    expect(detectPrevCloseDivergence(bar('2026-09-23', 10), { prevClose: 9.5, quoteDate: '2026-09-23' })).toBeNull();
+  });
+
+  it('缓存未覆盖到上一交易日（落后多日）→ 不判定', () => {
+    vi.setSystemTime(new Date('2026-09-24T10:30:00+08:00'));
+    expect(detectPrevCloseDivergence(bar('2026-09-18', 10), { prevClose: 9.5, quoteDate: '2026-09-24' })).toBeNull();
+  });
+
+  it('昨收一致（极小误差内）→ 不判定', () => {
+    vi.setSystemTime(new Date('2026-09-24T10:30:00+08:00'));
+    expect(detectPrevCloseDivergence(bar('2026-09-23', 10), { prevClose: 10.001, quoteDate: '2026-09-24' })).toBeNull();
   });
 });
 

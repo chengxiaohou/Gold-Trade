@@ -133,18 +133,19 @@ function buildLiveEntry(entry: PriceEntry): PriceEntry {
   };
 }
 
-/** 缓存里的"昨收"（前复权口径）：日内已合成今日 bar 时取倒数第二根，否则取末根。 */
-function cachedPrevBar(entry: PriceEntry | null): BollKline | null {
+/** 缓存里的"昨收"（前复权口径）：行情所属交易日的最后一根之前那根——
+ *  若末根 K 线就是行情当日（盘中已合成今日 bar / 收盘后当日 bar），取倒数第二根；否则取末根。 */
+function cachedPrevBar(entry: PriceEntry | null, quoteDate?: string): BollKline | null {
   const ks = entry?.daily?.klines;
   if (!ks || ks.length === 0) return null;
   const last = ks[ks.length - 1];
-  const bar = last.date === todayStr() ? ks[ks.length - 2] : last;
+  const bar = quoteDate && last.date === quoteDate ? ks[ks.length - 2] : last;
   return bar ?? null;
 }
 
-/** 上一交易日（'YYYY-MM-DD'）。 */
-function prevTradingDayStr(): string {
-  const d = new Date();
+/** 给定交易日（'YYYY-MM-DD'），返回它的上一交易日（'YYYY-MM-DD'）。 */
+function prevTradingDayOf(dateStr: string): string {
+  const d = new Date(`${dateStr}T12:00:00`);
   do { d.setDate(d.getDate() - 1); } while (!isTradingDay(d));
   return todayStr(d);
 }
@@ -154,6 +155,27 @@ export interface BollDivergenceInfo {
   code: string;
   cachedPrevClose: number;
   quotePrevClose: number;
+}
+
+/**
+ * 除权检测判定（纯函数，便于单测）：
+ * 仅当「行情自带交易日 quoteDate 是今天」「缓存昨收那一根正好是 quoteDate 的上一交易日」两个条件同时成立时，
+ * 才比较缓存昨收与行情昨收。
+ * - 周末/节假日/盘前：行情仍停留在上一交易日，此时行情昨收是"上上个交易日收盘"，
+ *   若仍按本地今天推断，就会把正常数据误判成除权（用户遇到的误弹窗即此）。
+ * - 行情缺 quoteDate（解析失败）或缓存落后多日：一律不做判定。
+ */
+export function detectPrevCloseDivergence(
+  cachedBar: BollKline | null,
+  quote: { prevClose: number; quoteDate?: string },
+): { cachedPrevClose: number; quotePrevClose: number } | null {
+  const qd = quote.quoteDate;
+  if (!qd || !cachedBar || !(quote.prevClose > 0)) return null;
+  if (qd !== todayStr()) return null; // 行情不是当天盘口（周末/盘前/数据滞后）
+  if (!isTradingDay(new Date(`${qd}T12:00:00`))) return null;
+  if (cachedBar.date !== prevTradingDayOf(qd)) return null; // 缓存必须正好覆盖到上一交易日
+  if (Math.abs(cachedBar.close - quote.prevClose) <= 0.005) return null;
+  return { cachedPrevClose: cachedBar.close, quotePrevClose: quote.prevClose };
 }
 
 // 同一只股票每次会话只提示一次；补拉成功后解除，避免反复弹窗
@@ -170,12 +192,13 @@ function applyRealtimeQuote(code: string, q: TencentQuote): boolean {
   if (asOfDate) return false;
   const cur = store.get(code) ?? { daily: null, weekly: null, monthly: null, realtime: null };
   // 前复权缓存一致性校验：缓存"昨收"与行情昨收不一致 → 说明发生了除权除息，交给 UI 询问是否强制刷新。
-  // 只在缓存恰好覆盖到上一交易日时才比对，避免缓存本身落后多日时误报（那种情况由过期样式体现）
-  const prevBar = cachedPrevBar(cur);
-  if (prevBar && prevBar.date === prevTradingDayStr() && q.prevClose > 0 && Math.abs(prevBar.close - q.prevClose) > 0.005) {
+  // 是否「可比」由 detectPrevCloseDivergence 统一判定（要求行情是当日盘口且缓存正好覆盖到上一交易日）
+  const prevBar = cachedPrevBar(cur, q.quoteDate);
+  const divergence = detectPrevCloseDivergence(prevBar, q);
+  if (divergence) {
     if (!divergenceNotified.has(code)) {
       divergenceNotified.add(code);
-      divergenceHandler?.({ code, cachedPrevClose: prevBar.close, quotePrevClose: q.prevClose });
+      divergenceHandler?.({ code, ...divergence });
     }
   } else {
     divergenceNotified.delete(code);

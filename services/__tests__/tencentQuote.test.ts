@@ -5,7 +5,7 @@ import { toTencentCode, parseTencentQuoteLine, parseTencentQuoteText } from '../
  * 构造一条接近腾讯真实字段位序的行情行：
  * [1]名称 [2]代码 [3]现价 [4]昨收 [5]今开 [6]成交量 .. [33]最高 [34]最低
  */
-function mkLine(code: string, price: number, prevClose: number, highOverride?: number, lowOverride?: number): string {
+function mkLine(code: string, price: number, prevClose: number, highOverride?: number, lowOverride?: number, quoteTime = ''): string {
   const f: string[] = new Array(40).fill('');
   f[0] = '1';
   f[1] = '测试股';
@@ -15,6 +15,7 @@ function mkLine(code: string, price: number, prevClose: number, highOverride?: n
   f[5] = String(price);
   f[6] = '234500';
   f[7] = String(prevClose);
+  f[30] = quoteTime;
   f[33] = String(highOverride ?? price);
   f[34] = String(lowOverride ?? price);
   return `v_${code}="${f.join('~')}";`;
@@ -60,6 +61,13 @@ describe('parseTencentQuoteLine 单行动态解析', () => {
   it('无法匹配（缺行情行）→ null', () => {
     expect(parseTencentQuoteLine('hello')).toBeNull();
     expect(parseTencentQuoteLine('')).toBeNull();
+  });
+
+  it('解析行情自带交易日（data[30] 时间字段）', () => {
+    const q = parseTencentQuoteLine(mkLine('sz000858', 169.5, 168.0, undefined, undefined, '20260924103000'));
+    expect(q!.quoteDate).toBe('2026-09-24');
+    // 时间字段缺失/格式异常 → 不做除权判定，quoteDate 为空
+    expect(parseTencentQuoteLine(mkLine('sz000858', 169.5, 168.0))!.quoteDate).toBeUndefined();
   });
 });
 
